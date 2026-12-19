@@ -4,50 +4,51 @@ profile: standalone
 app_id: io.github.nimiplatform.karakeep
 public_slug: karakeep
 carriers:
-  - managed-web
-  - web
-routing_mode: spa
+  - native
 surface_tone: auto
 access_mode: guest-preview
 locales:
   en:
     display_name: Karakeep
-    summary: Local-first bookmark, read-it-later, notes, snippets, and highlights library with masonry and list views, distraction-free reader highlighting, Netscape HTML & Markdown export, an on-demand Nimi AI Knowledge Curator, and cross-app bookmark search integration.
+    summary: Real Karakeep (Hoarder) Bookmark & Read-It-Later Companion for Desktop connecting directly to your self-hosted Karakeep server via official REST API (/api/v1/*) with Bearer API Key auth, scoped proxying, Reading Digest Copilot, and cross-app bookmark integration.
   zh:
-    display_name: Karakeep 稍后阅读与书签库
-    summary: 本地优先的书签、稍后阅读、灵感笔记、代码片段与高亮摘录知识库，支持瀑布流与列表视图、沉浸式阅读划线、Netscape HTML 与 Markdown 导入导出、按需 Nimi AI 知识策展助手，以及跨应用书签检索联动。
+    display_name: Karakeep 书签与稍后阅读伴侣
+    summary: 原生桌面版 Karakeep（原 Hoarder）书签伴侣客户端，通过官方 REST API（/api/v1/*）与 Bearer API Key 直连自建 Karakeep 服务器，支持受控主进程代理、真实书签读写检索、Reading Digest Copilot 与跨应用书签集成。
 app_access:
   - runtime.consume
   - integration.provide
 ai_slots:
-  - slot_id: curator
+  - slot_id: digest
     capability_contract: text.generate
-    label: AI Knowledge Curator
-    description: Auto-tags, summarizes, and clips raw articles or snippets into structured bookmark cards, and answers topic synthesis questions grounded in your saved bookmarks and highlights.
+    label: Reading Digest Copilot
+    description: Generates grounded article executive summaries, cross-bookmark synthesis across selected real bookmarks, and tag or note suggestions strictly from live Karakeep server data.
     required: true
-remote_access:
-  mode: direct
 storage_policy:
-  kind: nimi-mediated-default
-build:
-  output_dir: dist/renderer
-  build_command: pnpm run build
-  test_command: pnpm run test:app
-  targets:
-    desktop-universal:
-      payload_path: dist/renderer
-      runtime_entry: payload/index.html
-      build_command: pnpm run build
-    web:
-      payload_path: dist-web
-      runtime_entry: payload/index.html
-      build_command: pnpm run build:web
+  kind: app-owned-os-storage
+  os_storage_disclosure:
+    - path_pattern: Electron userData within the Nimi host profile (karakeep-companion/connection.json)
+      purpose: Stores your configured Karakeep server URL, verified user profile metadata, and Bearer API key used by the scoped main-process proxy
+      expected_size_band: Under 64 KiB
+    - path_pattern: Electron userData within the Nimi host profile (karakeep-companion/proxy-allowlist.json)
+      purpose: Machine-local allowlist of the user-configured HTTP/HTTPS Karakeep server origin permitted through the scoped main-process proxy
+      expected_size_band: Under 64 KiB
 local_development:
   electron:
     renderer_origin: http://127.0.0.1:4468
-  web:
-    command: pnpm run dev:web
-    local_port: 4468
+    host_source_directory: src-electron
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build:electron:production
+  test_command: pnpm run test:app
+  targets:
+    windows-x86_64:
+      payload_path: dist-electron-package/karakeep-nimi-shell-win32-x64
+      runtime_entry: payload/karakeep-nimi-shell.exe
+      build_command: pnpm run build:electron:production
+    macos-aarch64:
+      payload_path: dist-electron-package/karakeep-nimi-shell-darwin-arm64
+      runtime_entry: payload/karakeep-nimi-shell.app/Contents/MacOS/karakeep-nimi-shell
+      build_command: pnpm run build:electron:production
 safety_profile:
   intended_audience: general
   content_descriptors: []
@@ -61,12 +62,12 @@ safety_profile:
         exposure: exportable
         publication_control: not-applicable
         in_product_notice: present
-        export_visible_marking: absent
+        export_visible_marking: present
         machine_readable_marking: absent
   data_practices:
-    publisher_direct_external_network: false
+    publisher_direct_external_network: true
     telemetry: []
-    third_party_account: none
+    third_party_account: required
     user_content_sharing: none
     commercial_features: []
     sensitive_data_categories: []

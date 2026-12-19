@@ -1,26 +1,29 @@
-# Karakeep (Nimi App Adaptation)
+# Karakeep — Real Karakeep Bookmark & Read-It-Later Companion (Nimi Native Desktop App)
 
-Local-first bookmark, read-it-later, notes, code/design snippets, and reading highlights library adapted from [karakeep-app/karakeep](https://github.com/karakeep-app/karakeep) for Nimi (`managed-web` + `web`).
+Real **Karakeep (Hoarder) Bookmark & Read-It-Later Companion** (`native` Electron carrier) adapted for Nimi Desktop (AGPL-3.0 License). Connects directly to your own self-hosted Karakeep server (`http://` on LAN/loopback or `https://` remote) via the official Karakeep REST API (`/api/v1/*`, Bearer API Key authentication) through a scoped main-process proxy. No bundled Next.js/Meilisearch/headless-Chrome worker stack and zero fake/mock catalog data.
+
+## Features
+
+- **Real Karakeep v1 REST API Companion**: Connect via Server URL + Bearer API Key (`GET /api/v1/users/me`), browse live Bookmarks (`GET /api/v1/bookmarks`), full-text Search (`GET /api/v1/bookmarks/search?q=...`), Bookmark Detail & Reader Content (`GET /api/v1/bookmarks/{bookmarkId}`), Lists (`GET /api/v1/lists`, `GET /api/v1/lists/{listId}/bookmarks`), Tags (`GET /api/v1/tags`, `GET /api/v1/tags/{tagId}/bookmarks`), proxied archived screenshots/images (`GET /api/v1/assets/{assetId}`), Save Link/Note (`POST /api/v1/bookmarks`), and Update Title/Note/Archived/Favourited (`PATCH /api/v1/bookmarks/{bookmarkId}`).
+- **Scoped Main-Process Proxy Security**: Strictly allows only the user-configured Karakeep server origin, injects `Authorization: Bearer <apiKey>` in the Electron main process, blocks cloud metadata hosts and unconfigured origins (`403`), fails closed (`403`, 0 bytes forwarded) on any cross-origin redirect carrying a request body, and strips `Authorization`/`Cookie` headers on any bodyless cross-origin redirect.
+- **On-Demand Reading Digest Copilot (`Alt+K`, `digest` slot)**: Grounded executive article summaries, cross-bookmark topic synthesis across selected real bookmarks, and tag/note suggestions with optional one-click save back to bookmark note via `PATCH /api/v1/bookmarks/{bookmarkId}`.
+- **Cross-App Bookmark Integration (`io.github.nimiplatform.karakeep.bookmarks.v1`)**: Exposes live Karakeep-server-backed operations (`bookmarks.list`, `bookmarks.search`, `bookmarks.save_link`), failing closed when disconnected or given invalid inputs/URLs.
 
 ## Upstream Attribution & Baseline
 
 - **Upstream repository**: https://github.com/karakeep-app/karakeep
 - **Baseline release / commit**: `v0.36.0` (`27bf814`)
 - **Upstream owner & license**: [Localhost Labs Ltd](https://localhostlabs.co.uk) and Karakeep contributors, licensed under **AGPL-3.0** (preserved in [`LICENSE`](./LICENSE)).
-- **Adaptation notes**: Pruned the upstream Next.js / SQLite / Playwright crawler / Docker monorepo server stack into a fast, zero-login-wall, local-first Vite + React + TypeScript Nimi app while preserving Karakeep's iconic minimalist masonry bookmark UX, reader & colored highlighter drawer, lists, clickable tag cloud, Netscape Bookmark HTML import/export, Markdown highlights export, on-demand Nimi AI Knowledge Curator (`curator` slot), and cross-app `integration.provide` (`io.github.nimiplatform.karakeep.bookmarks.v1`).
 
 ## Development
 
 ```bash
 pnpm install
-pnpm run sync
-pnpm run dev:web        # http://127.0.0.1:4468
 pnpm run typecheck
 pnpm run test:app
 pnpm run build
-pnpm run build:web
-pnpm run check
-pnpm run pack
+pnpm run build:electron
+pnpm exec nimi-app check
 ```
 
 ## License

@@ -1,326 +1,195 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   Archive,
-  Download,
-  Highlighter,
-  Home,
-  Plus,
+  Bookmark,
+  FolderOpen,
+  Hash,
+  LogOut,
+  RefreshCw,
+  Server,
   Star,
-  Tag,
-  Trash2,
-  X,
 } from 'lucide-react';
-import type { BookmarkList, KarakeepNavSection } from '../karakeep/types';
+import type {
+  ConnectedKarakeepSession,
+  KarakeepList,
+  KarakeepTag,
+} from '@/core/karakeep-types';
 import { KarakeepMark } from './KarakeepMark';
 
-const LIST_EMOJI_CHOICES = ['📁', '📚', '⚙️', '🎨', '🧠', '🔬', '💡', '🔖', '📝', '🚀'];
+export type SidebarFilter =
+  | { readonly kind: 'all' }
+  | { readonly kind: 'favourites' }
+  | { readonly kind: 'archived' }
+  | { readonly kind: 'list'; readonly list: KarakeepList }
+  | { readonly kind: 'tag'; readonly tag: KarakeepTag };
 
-export interface SidebarProps {
-  readonly section: KarakeepNavSection;
-  readonly activeListId: string | null;
-  readonly lists: readonly BookmarkList[];
-  readonly counts: {
-    readonly home: number;
-    readonly favourites: number;
-    readonly highlights: number;
-    readonly tags: number;
-    readonly archive: number;
-    readonly byListId: ReadonlyMap<string, number>;
-  };
-  readonly onSelectSection: (section: KarakeepNavSection, listId?: string | null) => void;
-  readonly onCreateList: (input: { name: string; icon: string; description: string }) => void;
-  readonly onDeleteList: (listId: string) => void;
-  readonly onOpenImportExport: () => void;
-  readonly mobileOpen: boolean;
-  readonly onCloseMobile: () => void;
+interface SidebarProps {
+  readonly session: ConnectedKarakeepSession;
+  readonly filter: SidebarFilter;
+  readonly lists: readonly KarakeepList[];
+  readonly tags: readonly KarakeepTag[];
+  readonly onSelectFilter: (next: SidebarFilter) => void;
+  readonly onSwitchServer: () => void;
+  readonly onDisconnect: () => void;
 }
 
-export function Sidebar({
-  section,
-  activeListId,
+export const Sidebar: React.FC<SidebarProps> = ({
+  session,
+  filter,
   lists,
-  counts,
-  onSelectSection,
-  onCreateList,
-  onDeleteList,
-  onOpenImportExport,
-  mobileOpen,
-  onCloseMobile,
-}: SidebarProps) {
-  const [creatingList, setCreatingList] = useState(false);
-  const [newListName, setNewListName] = useState('');
-  const [newListIcon, setNewListIcon] = useState('📁');
-
-  const handleSubmitNewList = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = newListName.trim();
-    if (!trimmed) return;
-    onCreateList({ name: trimmed, icon: newListIcon, description: '' });
-    setNewListName('');
-    setNewListIcon('📁');
-    setCreatingList(false);
-  };
-
-  const navButtonClass = (active: boolean) =>
-    `group flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-sm font-medium transition-colors ${
+  tags,
+  onSelectFilter,
+  onSwitchServer,
+  onDisconnect,
+}) => {
+  const navBtnClass = (active: boolean) =>
+    `flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition-colors ${
       active
-        ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
-        : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/80'
+        ? 'bg-[var(--kk-accent-soft)] text-[var(--kk-text)] ring-1 ring-inset ring-[var(--kk-accent-border)]'
+        : 'text-[var(--kk-text-muted)] hover:bg-[var(--kk-surface-hover)] hover:text-[var(--kk-text)]'
     }`;
 
-  const badgeClass = (active: boolean) =>
-    `rounded-full px-1.5 py-0.5 text-[11px] font-medium tabular-nums ${
-      active
-        ? 'bg-white/20 text-white dark:bg-slate-900/15 dark:text-slate-900'
-        : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
-    }`;
-
-  const content = (
-    <aside className="flex h-full w-60 shrink-0 flex-col border-r border-slate-200/90 bg-white dark:border-slate-800 dark:bg-[#11131a]">
-      {/* Brand Header */}
-      <div className="flex h-14 items-center justify-between border-b border-slate-200/80 px-4 dark:border-slate-800/90">
-        <button
-          type="button"
-          onClick={() => {
-            onSelectSection('home');
-            onCloseMobile();
-          }}
-          className="flex items-center gap-2.5 text-slate-900 transition-opacity hover:opacity-80 dark:text-white"
-        >
-          <KarakeepMark className="h-6 w-6" />
-          <span className="text-[17px] font-bold tracking-tight">karakeep</span>
-        </button>
-        <button
-          type="button"
-          onClick={onCloseMobile}
-          className="rounded-md p-1 text-slate-500 hover:bg-slate-100 lg:hidden dark:text-slate-400 dark:hover:bg-slate-800"
-          aria-label="Close navigation"
-        >
-          <X className="h-4 w-4" />
-        </button>
+  return (
+    <aside className="flex h-full w-64 shrink-0 flex-col border-r border-[var(--kk-border)] bg-[var(--kk-surface)]">
+      <div className="border-b border-[var(--kk-border)] px-4 py-3.5">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--kk-accent-soft)] text-[var(--kk-accent)]">
+            <KarakeepMark className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="truncate text-sm font-bold text-[var(--kk-text)]">Karakeep</div>
+            <div className="flex items-center gap-1 truncate text-[11px] text-[var(--kk-text-muted)]">
+              <Server className="h-3 w-3 shrink-0" />
+              <span className="truncate" title={session.serverUrl}>
+                {session.serverLabel}
+              </span>
+            </div>
+          </div>
+        </div>
+        <div className="mt-2 truncate text-xs text-[var(--kk-text-muted)]">
+          Signed in as <span className="font-medium text-[var(--kk-text)]">{session.userName}</span>
+        </div>
       </div>
 
-      {/* Primary Nav */}
-      <nav className="flex-1 overflow-y-auto px-3 py-3" aria-label="Library navigation">
-        <div className="space-y-0.5">
+      <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-3.5" aria-label="Bookmark filters">
+        <div className="space-y-1">
           <button
             type="button"
-            onClick={() => {
-              onSelectSection('home');
-              onCloseMobile();
-            }}
-            className={navButtonClass(section === 'home')}
+            onClick={() => onSelectFilter({ kind: 'all' })}
+            className={navBtnClass(filter.kind === 'all')}
           >
-            <span className="flex items-center gap-2.5">
-              <Home className="h-4 w-4" />
-              <span>Home</span>
-            </span>
-            <span className={badgeClass(section === 'home')}>{counts.home}</span>
+            <Bookmark className="h-4 w-4 shrink-0" />
+            <span>All Bookmarks</span>
           </button>
-
           <button
             type="button"
-            onClick={() => {
-              onSelectSection('favourites');
-              onCloseMobile();
-            }}
-            className={navButtonClass(section === 'favourites')}
+            onClick={() => onSelectFilter({ kind: 'favourites' })}
+            className={navBtnClass(filter.kind === 'favourites')}
           >
-            <span className="flex items-center gap-2.5">
-              <Star className="h-4 w-4" />
-              <span>Favourites</span>
-            </span>
-            <span className={badgeClass(section === 'favourites')}>{counts.favourites}</span>
+            <Star className="h-4 w-4 shrink-0" />
+            <span>Favourites</span>
           </button>
-
           <button
             type="button"
-            onClick={() => {
-              onSelectSection('highlights');
-              onCloseMobile();
-            }}
-            className={navButtonClass(section === 'highlights')}
+            onClick={() => onSelectFilter({ kind: 'archived' })}
+            className={navBtnClass(filter.kind === 'archived')}
           >
-            <span className="flex items-center gap-2.5">
-              <Highlighter className="h-4 w-4" />
-              <span>Highlights</span>
-            </span>
-            <span className={badgeClass(section === 'highlights')}>{counts.highlights}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onSelectSection('tags');
-              onCloseMobile();
-            }}
-            className={navButtonClass(section === 'tags')}
-          >
-            <span className="flex items-center gap-2.5">
-              <Tag className="h-4 w-4" />
-              <span>Tags</span>
-            </span>
-            <span className={badgeClass(section === 'tags')}>{counts.tags}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onSelectSection('archive');
-              onCloseMobile();
-            }}
-            className={navButtonClass(section === 'archive')}
-          >
-            <span className="flex items-center gap-2.5">
-              <Archive className="h-4 w-4" />
-              <span>Archive</span>
-            </span>
-            <span className={badgeClass(section === 'archive')}>{counts.archive}</span>
+            <Archive className="h-4 w-4 shrink-0" />
+            <span>Archived</span>
           </button>
         </div>
 
-        {/* Lists Section */}
-        <div className="mt-6">
-          <div className="mb-1.5 flex items-center justify-between px-2.5">
-            <span className="text-[11px] font-semibold tracking-wider text-slate-400 uppercase dark:text-slate-500">
+        <div>
+          <div className="mb-1.5 flex items-center justify-between px-2.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--kk-text-muted)]">
+            <span className="flex items-center gap-1.5">
+              <FolderOpen className="h-3.5 w-3.5" />
               Lists
             </span>
-            <button
-              type="button"
-              onClick={() => setCreatingList((prev) => !prev)}
-              className="rounded-md p-1 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-              aria-label="Create new list"
-              title="New list"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
+            <span>{lists.length}</span>
           </div>
-
-          {creatingList && (
-            <form
-              onSubmit={handleSubmitNewList}
-              className="mb-2 rounded-lg border border-slate-200 bg-slate-50/80 p-2 dark:border-slate-700 dark:bg-slate-900/70"
-            >
-              <div className="mb-1.5 flex flex-wrap gap-1">
-                {LIST_EMOJI_CHOICES.map((emoji) => (
+          {lists.length === 0 ? (
+            <p className="px-2.5 py-1 text-xs text-[var(--kk-text-muted)]/75">
+              No lists on server
+            </p>
+          ) : (
+            <div className="space-y-0.5">
+              {lists.map((list) => {
+                const active = filter.kind === 'list' && filter.list.id === list.id;
+                return (
                   <button
-                    key={emoji}
+                    key={list.id}
                     type="button"
-                    onClick={() => setNewListIcon(emoji)}
-                    className={`rounded px-1 py-0.5 text-sm ${
-                      newListIcon === emoji
-                        ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-                        : 'hover:bg-slate-200 dark:hover:bg-slate-700'
+                    onClick={() => onSelectFilter({ kind: 'list', list })}
+                    className={navBtnClass(active)}
+                  >
+                    <span className="w-4 shrink-0 text-center text-sm" aria-hidden="true">
+                      {list.icon || '📁'}
+                    </span>
+                    <span className="truncate">{list.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div>
+          <div className="mb-1.5 flex items-center justify-between px-2.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--kk-text-muted)]">
+            <span className="flex items-center gap-1.5">
+              <Hash className="h-3.5 w-3.5" />
+              Tags
+            </span>
+            <span>{tags.length}</span>
+          </div>
+          {tags.length === 0 ? (
+            <p className="px-2.5 py-1 text-xs text-[var(--kk-text-muted)]/75">
+              No tags on server
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-1.5 px-1.5">
+              {tags.slice(0, 40).map((tag) => {
+                const active = filter.kind === 'tag' && filter.tag.id === tag.id;
+                return (
+                  <button
+                    key={tag.id}
+                    type="button"
+                    onClick={() => onSelectFilter({ kind: 'tag', tag })}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                      active
+                        ? 'border-[var(--kk-accent)] bg-[var(--kk-accent-soft)] font-semibold text-[var(--kk-text)]'
+                        : 'border-[var(--kk-border)] bg-[var(--kk-bg-elevated)] text-[var(--kk-text-muted)] hover:border-[var(--kk-border-strong)] hover:text-[var(--kk-text)]'
                     }`}
                   >
-                    {emoji}
+                    <span className="max-w-[130px] truncate">#{tag.name}</span>
+                    <span className="text-[10px] opacity-75">{tag.numBookmarks}</span>
                   </button>
-                ))}
-              </div>
-              <input
-                type="text"
-                value={newListName}
-                onChange={(e) => setNewListName(e.target.value)}
-                placeholder="List name..."
-                maxLength={48}
-                autoFocus
-                className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 outline-none focus:border-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-              <div className="mt-1.5 flex justify-end gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setCreatingList(false)}
-                  className="rounded px-2 py-1 text-[11px] font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900"
-                >
-                  Add
-                </button>
-              </div>
-            </form>
+                );
+              })}
+            </div>
           )}
-
-          <div className="space-y-0.5">
-            {lists.map((list) => {
-              const isActive = section === 'list' && activeListId === list.id;
-              const count = counts.byListId.get(list.id) ?? 0;
-              return (
-                <div key={list.id} className="group relative flex items-center">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectSection('list', list.id);
-                      onCloseMobile();
-                    }}
-                    className={navButtonClass(isActive)}
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span className="text-sm leading-none" aria-hidden="true">
-                        {list.icon}
-                      </span>
-                      <span className="truncate">{list.name}</span>
-                    </span>
-                    <span className={`${badgeClass(isActive)} group-hover:mr-5`}>{count}</span>
-                  </button>
-                  {lists.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteList(list.id);
-                      }}
-                      className="absolute right-1.5 hidden rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 group-hover:inline-flex dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
-                      aria-label={`Delete list ${list.name}`}
-                      title={`Delete ${list.name}`}
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
         </div>
       </nav>
 
-      {/* Footer Utilities */}
-      <div className="border-t border-slate-200/80 p-3 dark:border-slate-800/90">
+      <div className="flex items-center gap-2 border-t border-[var(--kk-border)] p-3">
         <button
           type="button"
-          onClick={() => {
-            onOpenImportExport();
-            onCloseMobile();
-          }}
-          className="flex w-full items-center gap-2 rounded-lg border border-slate-200/90 bg-slate-50/70 px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300 dark:hover:bg-slate-800"
+          onClick={onSwitchServer}
+          className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--kk-border-strong)] bg-[var(--kk-surface-muted)] px-2.5 py-1.5 text-xs font-medium text-[var(--kk-text)] hover:bg-[var(--kk-surface-hover)]"
         >
-          <Download className="h-3.5 w-3.5" />
-          <span>Import &amp; Export</span>
+          <RefreshCw className="h-3.5 w-3.5" />
+          Switch Server
         </button>
-        <div className="mt-2.5 flex items-center justify-between px-1 text-[11px] text-slate-400 dark:text-slate-500">
-          <span>Karakeep v0.36.0</span>
-          <span>Local-first</span>
-        </div>
+        <button
+          type="button"
+          onClick={onDisconnect}
+          aria-label="Disconnect Karakeep server"
+          title="Disconnect and remove saved server credentials"
+          className="inline-flex items-center justify-center gap-1 rounded-lg border border-rose-500/30 bg-[var(--kk-rose-soft)] px-2.5 py-1.5 text-xs font-medium text-[var(--kk-rose)] hover:opacity-90"
+        >
+          <LogOut className="h-3.5 w-3.5" />
+          Disconnect
+        </button>
       </div>
     </aside>
   );
-
-  return (
-    <>
-      <div className="hidden h-full lg:block">{content}</div>
-      {mobileOpen && (
-        <div className="fixed inset-0 z-40 flex lg:hidden">
-          <div
-            className="fixed inset-0 bg-slate-950/40 backdrop-blur-[1px]"
-            onClick={onCloseMobile}
-            aria-hidden="true"
-          />
-          <div className="relative z-10 h-full">{content}</div>
-        </div>
-      )}
-    </>
-  );
-}
+};

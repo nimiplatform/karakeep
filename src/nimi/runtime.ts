@@ -4,54 +4,33 @@ import {
   NIMI_CONNECTION_REQUIRED_REASON_CODE,
   requireNimiRuntime,
   waitForNimiShell,
+  type NimiAppScope,
   type NimiRequireRuntimeBlockedResult,
   type NimiRequireRuntimeOptions,
   type NimiRequireRuntimeResult,
   type NimiShellElement,
 } from '@nimiplatform/app-shell';
 
-export { isNimiConnectionRequiredResult, NIMI_CONNECTION_REQUIRED_REASON_CODE };
+export {
+  getNimiShell,
+  isNimiConnectionRequiredResult,
+  NIMI_CONNECTION_REQUIRED_REASON_CODE,
+  requireNimiRuntime,
+  waitForNimiShell,
+};
 export type {
+  NimiAppScope,
   NimiRequireRuntimeBlockedResult,
   NimiRequireRuntimeOptions,
   NimiRequireRuntimeResult,
+  NimiShellElement,
 };
 
 export type RequireRuntimeFn = (
   options?: NimiRequireRuntimeOptions,
 ) => Promise<NimiRequireRuntimeResult>;
 
-let customRequireRuntime: RequireRuntimeFn | null = null;
 const activeCancelHandlers = new Set<() => void>();
-
-export function setRequireRuntimeOverride(fn: RequireRuntimeFn | null): void {
-  customRequireRuntime = fn;
-}
-
-export async function guardNimiRuntime(
-  options: NimiRequireRuntimeOptions,
-): Promise<NimiRequireRuntimeResult> {
-  const fn = customRequireRuntime ?? requireNimiRuntime;
-  return fn(options);
-}
-
-/**
- * Runtime guard for integration operations: deliberately omits `action`
- * per Nimi App Shell integration guidance so `<nimi-shell>` prompts for
- * general runtime connection without assuming an AI slot.
- */
-export async function guardNimiIntegrationRuntime(options: {
-  readonly feature: string;
-  readonly silent?: boolean;
-  readonly signal?: AbortSignal;
-}): Promise<NimiRequireRuntimeResult> {
-  const fn = customRequireRuntime ?? requireNimiRuntime;
-  return fn({
-    feature: options.feature,
-    ...(options.silent !== undefined ? { silent: options.silent } : {}),
-    ...(options.signal ? { signal: options.signal } : {}),
-  });
-}
 
 export function registerActiveNimiOperation(cancel: () => void): () => void {
   activeCancelHandlers.add(cancel);
@@ -67,95 +46,96 @@ export function abortAllActiveNimiOperations(): number {
     try {
       cancel();
     } catch {
-      // Best-effort cancellation on scope loss or unmount.
+      // Best-effort abort during disconnect or teardown.
     }
   }
   return handlers.length;
 }
 
-export function getActiveNimiOperationCount(): number {
-  return activeCancelHandlers.size;
-}
-
-export interface PassiveLifecycleObserverOptions {
+export interface PassiveNimiLifecycleCallbacks {
+  readonly onAbortInFlightWork?: () => void;
   readonly onTransientDisconnect?: () => void;
-  readonly onRevokedOrDisconnected?: () => void;
-  readonly resolveShell?: () => Promise<NimiShellElement | null>;
+  readonly onAccountSessionCleared?: () => void;
+  readonly shell?: NimiShellElement | null;
 }
 
 /**
  * Passively attaches lifecycle listeners to the sibling `<nimi-shell>`.
- * Never calls `requireNimiRuntime()` on startup, and NEVER clears local Karakeep
- * bookmarks, lists, notes, or highlights on transient disconnects
- * (`nimi:scope-change({ scope: null, retained: true })`).
+ * Never calls `requireNimiRuntime` on boot and never disrupts the user's
+ * connected Karakeep server session.
  */
-export function startPassiveNimiLifecycleObserver(
-  options: PassiveLifecycleObserverOptions = {},
+export function attachPassiveNimiLifecycle(
+  callbacks: PassiveNimiLifecycleCallbacks = {},
 ): () => void {
   let disposed = false;
-  let attachedShell: NimiShellElement | null = null;
+  let boundShell: NimiShellElement | null = null;
 
-  const handleScopeChange = (event: Event) => {
+  const onScopeChange = (event: Event) => {
     const detail = (
       event as CustomEvent<{
-        scope?: unknown;
+        scope?: unknown | null;
         retained?: boolean;
         reason?: string;
       }>
     ).detail;
-    const nextScope = detail ? (detail.scope ?? null) : (attachedShell?.scope ?? null);
-    if (!nextScope) {
+
+    if (!detail || detail.scope === null || detail.scope === undefined) {
       abortAllActiveNimiOperations();
+      callbacks.onAbortInFlightWork?.();
       if (
-        detail?.retained === false &&
-        (detail?.reason === 'revoked' || detail?.reason === 'signed-out')
+        detail?.retained === false
+        && (detail.reason === 'signed-out' || detail.reason === 'revoked')
       ) {
-        options.onRevokedOrDisconnected?.();
+        callbacks.onAccountSessionCleared?.();
       } else {
-        options.onTransientDisconnect?.();
+        callbacks.onTransientDisconnect?.();
       }
     }
   };
 
-  const handleDisconnected = () => {
+  const onDisconnected = (event: Event) => {
+    const detail = (
+      event as CustomEvent<{ retained?: boolean; manual?: boolean }>
+    ).detail;
     abortAllActiveNimiOperations();
-    options.onRevokedOrDisconnected?.();
+    callbacks.onAbortInFlightWork?.();
+    if (detail?.retained === false && detail?.manual === true) {
+      callbacks.onAccountSessionCleared?.();
+    }
   };
 
-  const handleRevoked = () => {
+  const onRevoked = () => {
     abortAllActiveNimiOperations();
-    options.onRevokedOrDisconnected?.();
+    callbacks.onAbortInFlightWork?.();
+    callbacks.onAccountSessionCleared?.();
   };
 
-  const attach = (shell: NimiShellElement) => {
-    if (disposed || attachedShell === shell) return;
-    attachedShell = shell;
-    shell.addEventListener('nimi:scope-change', handleScopeChange);
-    shell.addEventListener('nimi:disconnected', handleDisconnected);
-    shell.addEventListener('nimi:revoked', handleRevoked);
+  const bind = (shell: NimiShellElement) => {
+    if (disposed || boundShell === shell) return;
+    boundShell = shell;
+    shell.addEventListener('nimi:scope-change', onScopeChange);
+    shell.addEventListener('nimi:disconnected', onDisconnected);
+    shell.addEventListener('nimi:revoked', onRevoked);
   };
 
-  const immediate = getNimiShell();
+  const immediate = callbacks.shell ?? getNimiShell();
   if (immediate) {
-    attach(immediate);
+    bind(immediate);
   } else if (typeof document !== 'undefined') {
-    const resolver =
-      options.resolveShell ??
-      (() => waitForNimiShell({ timeoutMs: 5000 }).catch(() => null));
-    void resolver().then((shell) => {
-      if (!disposed && shell) {
-        attach(shell);
-      }
-    });
+    void waitForNimiShell({ timeoutMs: 8_000 })
+      .then((shell) => bind(shell))
+      .catch(() => {
+        // Standalone test environment without custom element upgrade.
+      });
   }
 
   return () => {
     disposed = true;
-    if (attachedShell) {
-      attachedShell.removeEventListener('nimi:scope-change', handleScopeChange);
-      attachedShell.removeEventListener('nimi:disconnected', handleDisconnected);
-      attachedShell.removeEventListener('nimi:revoked', handleRevoked);
-      attachedShell = null;
+    if (boundShell) {
+      boundShell.removeEventListener('nimi:scope-change', onScopeChange);
+      boundShell.removeEventListener('nimi:disconnected', onDisconnected);
+      boundShell.removeEventListener('nimi:revoked', onRevoked);
+      boundShell = null;
     }
   };
 }

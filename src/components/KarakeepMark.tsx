@@ -1,5 +1,3 @@
-import React from 'react';
-
 export function KarakeepMark({ className = 'h-6 w-6' }: { readonly className?: string }) {
   return (
     <svg
