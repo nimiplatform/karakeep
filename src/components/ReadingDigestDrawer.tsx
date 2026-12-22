@@ -24,6 +24,8 @@ interface ReadingDigestDrawerProps {
   readonly initialMode: ReadingDigestMode;
   readonly session: ConnectedKarakeepSession;
   readonly context: ReadingDigestContext;
+  readonly resetNonce?: number;
+  readonly sessionEpochRef?: React.RefObject<number>;
   readonly onBookmarkUpdated: (bookmark: KarakeepBookmark) => void;
   readonly onClose: () => void;
 }
@@ -77,6 +79,8 @@ export const ReadingDigestDrawer: React.FC<ReadingDigestDrawerProps> = ({
   initialMode,
   session,
   context,
+  resetNonce = 0,
+  sessionEpochRef,
   onBookmarkUpdated,
   onClose,
 }) => {
@@ -90,6 +94,7 @@ export const ReadingDigestDrawer: React.FC<ReadingDigestDrawerProps> = ({
     null,
   );
   const abortRef = useRef<AbortController | null>(null);
+  const requestEpochRef = useRef(0);
   const outputRef = useRef<HTMLPreElement | null>(null);
 
   useEffect(() => {
@@ -98,6 +103,7 @@ export const ReadingDigestDrawer: React.FC<ReadingDigestDrawerProps> = ({
 
   useEffect(() => {
     if (!open) {
+      requestEpochRef.current += 1;
       abortRef.current?.abort();
       abortRef.current = null;
       setRunning(false);
@@ -105,10 +111,29 @@ export const ReadingDigestDrawer: React.FC<ReadingDigestDrawerProps> = ({
   }, [open]);
 
   useEffect(() => {
+    if (resetNonce === 0) return;
+    requestEpochRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setRunning(false);
+    setOutput('');
+    setSavedToNote(false);
+    setNotice(null);
+  }, [resetNonce]);
+
+  useEffect(() => {
     if (outputRef.current) {
       outputRef.current.scrollTop = outputRef.current.scrollHeight;
     }
   }, [output]);
+
+  useEffect(() => {
+    return () => {
+      requestEpochRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
 
   if (!open) {
     return null;
@@ -121,7 +146,7 @@ export const ReadingDigestDrawer: React.FC<ReadingDigestDrawerProps> = ({
       : Math.min(context.visibleBookmarks.length, 12);
 
   const handleGenerate = async () => {
-    if (running) return;
+    if (running || abortRef.current) return;
     setNotice(null);
     setOutput('');
     setSavedToNote(false);
@@ -129,6 +154,12 @@ export const ReadingDigestDrawer: React.FC<ReadingDigestDrawerProps> = ({
 
     const controller = new AbortController();
     abortRef.current = controller;
+    const capturedSessionEpoch = sessionEpochRef?.current ?? 0;
+    const capturedRequestEpoch = ++requestEpochRef.current;
+    const isStale = () =>
+      abortRef.current !== controller
+      || requestEpochRef.current !== capturedRequestEpoch
+      || (sessionEpochRef !== undefined && sessionEpochRef.current !== capturedSessionEpoch);
 
     try {
       const outcome = await runReadingDigestStream({
@@ -137,9 +168,15 @@ export const ReadingDigestDrawer: React.FC<ReadingDigestDrawerProps> = ({
         context,
         signal: controller.signal,
         onDelta: (_delta, accumulated) => {
-          setOutput(accumulated);
+          if (!isStale()) {
+            setOutput(accumulated);
+          }
         },
       });
+
+      if (isStale()) {
+        return;
+      }
 
       if (outcome.status === 'completed') {
         setOutput(outcome.text);
@@ -154,13 +191,18 @@ export const ReadingDigestDrawer: React.FC<ReadingDigestDrawerProps> = ({
         setNotice({ text: outcome.message, isError: true });
       }
     } catch (error) {
+      if (isStale()) {
+        return;
+      }
       setNotice({
         text: error instanceof Error ? error.message : 'Reading Digest Copilot request failed.',
         isError: true,
       });
     } finally {
-      abortRef.current = null;
-      setRunning(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setRunning(false);
+      }
     }
   };
 

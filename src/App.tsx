@@ -60,6 +60,8 @@ export const App: React.FC = () => {
 
   const [digestOpen, setDigestOpen] = useState(false);
   const [digestMode, setDigestMode] = useState<ReadingDigestMode>('article-summary');
+  const [nimiSessionResetNonce, setNimiSessionResetNonce] = useState(0);
+  const nimiSessionEpochRef = useRef(0);
 
   const sessionEpochRef = useRef(0);
   const feedAbortRef = useRef<AbortController | null>(null);
@@ -77,7 +79,12 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const detach = attachPassiveNimiLifecycle();
+    const detach = attachPassiveNimiLifecycle({
+      onAccountSessionCleared: () => {
+        nimiSessionEpochRef.current += 1;
+        setNimiSessionResetNonce((prev) => prev + 1);
+      },
+    });
     return detach;
   }, []);
 
@@ -614,6 +621,8 @@ export const App: React.FC = () => {
           lists,
           tags,
         }}
+        resetNonce={nimiSessionResetNonce}
+        sessionEpochRef={nimiSessionEpochRef}
         onBookmarkUpdated={handleBookmarkUpdated}
         onClose={() => setDigestOpen(false)}
       />
