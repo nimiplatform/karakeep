@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { FileText, Link2, Loader2, Plus } from 'lucide-react';
 import { createLinkBookmark, createTextBookmark } from '@/core/karakeep-api';
 import type { ConnectedKarakeepSession, KarakeepBookmark } from '@/core/karakeep-types';
@@ -18,8 +18,32 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({ session, onCreated }) 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const inFlightRef = useRef(false);
+  const sessionKey = `${session.serverOrigin}::${session.userId}::${session.connectionId ?? session.connectedAt}`;
+  const latestSessionKeyRef = useRef(sessionKey);
+  const previousLibraryKeyRef = useRef(`${session.serverOrigin}::${session.userId}`);
+
+  useEffect(() => {
+    latestSessionKeyRef.current = sessionKey;
+    const nextLibraryKey = `${session.serverOrigin}::${session.userId}`;
+    if (previousLibraryKeyRef.current !== nextLibraryKey) {
+      previousLibraryKeyRef.current = nextLibraryKey;
+      setUrl('');
+      setText('');
+      setTitle('');
+      setNote('');
+      setShowOptional(false);
+      setError(null);
+    }
+  }, [sessionKey, session.serverOrigin, session.userId]);
+
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (inFlightRef.current) {
+      return;
+    }
+    inFlightRef.current = true;
+    const capturedSessionKey = sessionKey;
     setError(null);
     setSubmitting(true);
     try {
@@ -40,7 +64,9 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({ session, onCreated }) 
           title: title.trim() || undefined,
           note: note.trim() || undefined,
         });
-        setUrl('');
+        if (latestSessionKeyRef.current === capturedSessionKey) {
+          setUrl('');
+        }
       } else {
         const cleanText = text.trim();
         if (!cleanText) {
@@ -51,15 +77,23 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({ session, onCreated }) 
           title: title.trim() || undefined,
           note: note.trim() || undefined,
         });
-        setText('');
+        if (latestSessionKeyRef.current === capturedSessionKey) {
+          setText('');
+        }
+      }
+      if (latestSessionKeyRef.current !== capturedSessionKey) {
+        return;
       }
       setTitle('');
       setNote('');
       setShowOptional(false);
       onCreated(created);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save bookmark.');
+      if (latestSessionKeyRef.current === capturedSessionKey) {
+        setError(err instanceof Error ? err.message : 'Failed to save bookmark.');
+      }
     } finally {
+      inFlightRef.current = false;
       setSubmitting(false);
     }
   };

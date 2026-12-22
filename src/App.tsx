@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Loader2,
@@ -21,6 +21,7 @@ import {
   fetchTagBookmarks,
   fetchTags,
   getKarakeepHostBridge,
+  mergeBookmarksById,
   searchBookmarks,
   updateBookmark,
 } from '@/core/karakeep-api';
@@ -28,6 +29,7 @@ import type {
   ConnectedKarakeepSession,
   KarakeepBookmark,
   KarakeepList,
+  KarakeepReconnectHint,
   KarakeepTag,
 } from '@/core/karakeep-types';
 import type { ReadingDigestMode } from '@/nimi/reading-digest-copilot';
@@ -36,6 +38,8 @@ import { attachPassiveNimiLifecycle } from '@/nimi/runtime';
 export const App: React.FC = () => {
   const [booting, setBooting] = useState(true);
   const [session, setSession] = useState<ConnectedKarakeepSession | null>(null);
+  const [reconnectHint, setReconnectHint] = useState<KarakeepReconnectHint | null>(null);
+  const [sessionOnlyBannerDismissed, setSessionOnlyBannerDismissed] = useState(false);
   const [switchingServer, setSwitchingServer] = useState(false);
 
   const [filter, setFilter] = useState<SidebarFilter>({ kind: 'all' });
@@ -57,6 +61,21 @@ export const App: React.FC = () => {
   const [digestOpen, setDigestOpen] = useState(false);
   const [digestMode, setDigestMode] = useState<ReadingDigestMode>('article-summary');
 
+  const sessionEpochRef = useRef(0);
+  const feedAbortRef = useRef<AbortController | null>(null);
+  const sidebarAbortRef = useRef<AbortController | null>(null);
+  const detailAbortRef = useRef<AbortController | null>(null);
+
+  const abortAllServerRequests = useCallback(() => {
+    sessionEpochRef.current += 1;
+    feedAbortRef.current?.abort();
+    feedAbortRef.current = null;
+    sidebarAbortRef.current?.abort();
+    sidebarAbortRef.current = null;
+    detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
+  }, []);
+
   useEffect(() => {
     const detach = attachPassiveNimiLifecycle();
     return detach;
@@ -68,11 +87,21 @@ export const App: React.FC = () => {
       try {
         const host = getKarakeepHostBridge();
         if (host) {
-          const saved = await host.getConnection();
-          if (!cancelled && saved) {
-            setSession(saved);
+          const [saved, hint] = await Promise.all([
+            host.getConnection(),
+            host.getReconnectHint ? host.getReconnectHint().catch(() => null) : Promise.resolve(null),
+          ]);
+          if (!cancelled) {
+            if (saved) {
+              setSession(saved);
+              setReconnectHint(null);
+            } else if (hint) {
+              setReconnectHint(hint);
+            }
           }
         }
+      } catch {
+        // Fresh or unreadable connection falls back cleanly to ConnectServerView.
       } finally {
         if (!cancelled) {
           setBooting(false);
@@ -85,12 +114,22 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  useEffect(() => () => abortAllServerRequests(), [abortAllServerRequests]);
+
   const loadSidebarMetadata = useCallback(async (activeSession: ConnectedKarakeepSession) => {
+    sidebarAbortRef.current?.abort();
+    const controller = new AbortController();
+    sidebarAbortRef.current = controller;
+    const capturedEpoch = sessionEpochRef.current;
+
     try {
       const [loadedLists, loadedTags] = await Promise.all([
-        fetchLists(activeSession),
-        fetchTags(activeSession, { limit: 100 }),
+        fetchLists(activeSession, globalThis.fetch, controller.signal),
+        fetchTags(activeSession, { limit: 100, signal: controller.signal }),
       ]);
+      if (controller.signal.aborted || sessionEpochRef.current !== capturedEpoch) {
+        return;
+      }
       setLists(loadedLists);
       setTags(loadedTags.tags);
     } catch {
@@ -106,6 +145,11 @@ export const App: React.FC = () => {
       cursor?: string,
     ) => {
       const isPagination = Boolean(cursor);
+      feedAbortRef.current?.abort();
+      const controller = new AbortController();
+      feedAbortRef.current = controller;
+      const capturedEpoch = sessionEpochRef.current;
+
       if (isPagination) {
         setLoadingMore(true);
       } else {
@@ -119,46 +163,64 @@ export const App: React.FC = () => {
             query: searchQuery.trim(),
             cursor,
             limit: 30,
+            signal: controller.signal,
           });
         } else if (activeFilter.kind === 'list') {
           page = await fetchListBookmarks(activeSession, activeFilter.list.id, {
             cursor,
             limit: 30,
+            signal: controller.signal,
           });
         } else if (activeFilter.kind === 'tag') {
           page = await fetchTagBookmarks(activeSession, activeFilter.tag.id, {
             cursor,
             limit: 30,
+            signal: controller.signal,
           });
         } else if (activeFilter.kind === 'favourites') {
           page = await fetchBookmarks(activeSession, {
             favourited: true,
             cursor,
             limit: 30,
+            signal: controller.signal,
           });
         } else if (activeFilter.kind === 'archived') {
           page = await fetchBookmarks(activeSession, {
             archived: true,
             cursor,
             limit: 30,
+            signal: controller.signal,
           });
         } else {
           page = await fetchBookmarks(activeSession, {
             archived: false,
             cursor,
             limit: 30,
+            signal: controller.signal,
           });
         }
 
-        setBookmarks((prev) => (isPagination ? [...prev, ...page.bookmarks] : page.bookmarks));
+        if (controller.signal.aborted || sessionEpochRef.current !== capturedEpoch) {
+          return;
+        }
+
+        setBookmarks((prev) =>
+          mergeBookmarksById(prev, page.bookmarks, isPagination ? 'append' : 'replace'),
+        );
         setNextCursor(page.nextCursor);
       } catch (err) {
+        if (controller.signal.aborted || sessionEpochRef.current !== capturedEpoch) {
+          return;
+        }
         setFeedError(
           err instanceof Error ? err.message : 'Unable to load bookmarks from Karakeep server.',
         );
       } finally {
-        setLoadingFeed(false);
-        setLoadingMore(false);
+        if (feedAbortRef.current === controller) {
+          feedAbortRef.current = null;
+          setLoadingFeed(false);
+          setLoadingMore(false);
+        }
       }
     },
     [],
@@ -200,16 +262,27 @@ export const App: React.FC = () => {
 
   const handleOpenBookmark = async (bookmark: KarakeepBookmark) => {
     if (!session) return;
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
+    const capturedEpoch = sessionEpochRef.current;
+
     setActiveBookmark(bookmark);
     setLoadingDetail(true);
     try {
-      const full = await fetchBookmarkDetail(session, bookmark.id);
+      const full = await fetchBookmarkDetail(session, bookmark.id, globalThis.fetch, controller.signal);
+      if (controller.signal.aborted || sessionEpochRef.current !== capturedEpoch) {
+        return;
+      }
       setActiveBookmark(full);
       setBookmarks((prev) => prev.map((item) => (item.id === full.id ? full : item)));
     } catch {
       // Keep list-level metadata open if detail fetch fails transiently.
     } finally {
-      setLoadingDetail(false);
+      if (detailAbortRef.current === controller) {
+        detailAbortRef.current = null;
+        setLoadingDetail(false);
+      }
     }
   };
 
@@ -223,12 +296,18 @@ export const App: React.FC = () => {
     field: 'favourited' | 'archived',
   ) => {
     if (!session) return;
+    const capturedEpoch = sessionEpochRef.current;
     const nextValue = !bookmark[field];
     try {
       await updateBookmark(session, bookmark.id, { [field]: nextValue });
+      if (sessionEpochRef.current !== capturedEpoch) {
+        return;
+      }
       handleBookmarkUpdated({ ...bookmark, [field]: nextValue });
     } catch (err) {
-      setFeedError(err instanceof Error ? err.message : `Failed to update ${field} state.`);
+      if (sessionEpochRef.current === capturedEpoch) {
+        setFeedError(err instanceof Error ? err.message : `Failed to update ${field} state.`);
+      }
     }
   };
 
@@ -239,19 +318,24 @@ export const App: React.FC = () => {
   };
 
   const handleDisconnect = async () => {
+    abortAllServerRequests();
     const host = getKarakeepHostBridge();
     if (host) {
       await host.disconnect().catch(() => undefined);
     }
     setSession(null);
+    setReconnectHint(null);
+    setSessionOnlyBannerDismissed(false);
     setSwitchingServer(false);
     setBookmarks([]);
+    setNextCursor(null);
     setLists([]);
     setTags([]);
     setActiveBookmark(null);
     setSelectedIds([]);
     setActiveSearchQuery('');
     setSearchInput('');
+    setFeedError(null);
     setDigestOpen(false);
   };
 
@@ -298,16 +382,26 @@ export const App: React.FC = () => {
   if (!session || switchingServer) {
     return (
       <ConnectServerView
-        initialServerUrl={session?.serverUrl ?? ''}
+        initialServerUrl={session?.serverUrl ?? reconnectHint?.serverUrl ?? ''}
+        reconnectHint={!session ? reconnectHint : null}
         onCancelSwitch={session ? () => setSwitchingServer(false) : undefined}
         onConnected={(nextSession) => {
+          abortAllServerRequests();
           setSession(nextSession);
+          setReconnectHint(null);
+          setSessionOnlyBannerDismissed(false);
           setSwitchingServer(false);
           setFilter({ kind: 'all' });
           setActiveSearchQuery('');
           setSearchInput('');
+          setBookmarks([]);
+          setNextCursor(null);
+          setLists([]);
+          setTags([]);
           setActiveBookmark(null);
           setSelectedIds([]);
+          setFeedError(null);
+          setDigestOpen(false);
         }}
       />
     );
@@ -330,6 +424,27 @@ export const App: React.FC = () => {
       />
 
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {session.sessionOnly && !sessionOnlyBannerDismissed && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-2 border-b border-amber-500/30 bg-[var(--kk-amber-soft)] px-5 py-2 text-xs text-[var(--kk-amber)]"
+          >
+            <span className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              Session-only connection: OS credential encryption is unavailable, so your Bearer API
+              key is held in memory for this session only and was not saved to disk. You will need
+              to reconnect next time you launch Karakeep.
+            </span>
+            <button
+              type="button"
+              onClick={() => setSessionOnlyBannerDismissed(true)}
+              className="shrink-0 underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--kk-border)] bg-[var(--kk-surface)] px-5 py-3">
           <div className="min-w-0">
             <h1 className="m-0 truncate text-base font-bold text-[var(--kk-text)]">
@@ -405,7 +520,7 @@ export const App: React.FC = () => {
           <QuickAddBar
             session={session}
             onCreated={(created) => {
-              setBookmarks((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
+              setBookmarks((prev) => mergeBookmarksById(prev, [created], 'prepend'));
               setActiveBookmark(created);
             }}
           />

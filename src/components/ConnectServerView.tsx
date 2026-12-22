@@ -7,18 +7,35 @@ import {
   Server,
   ShieldCheck,
 } from 'lucide-react';
-import { getKarakeepHostBridge, verifyCurrentUser } from '@/core/karakeep-api';
-import type { ConnectedKarakeepSession, KarakeepUserProfile } from '@/core/karakeep-types';
+import { getKarakeepHostBridge } from '@/core/karakeep-api';
+import type {
+  ConnectedKarakeepSession,
+  KarakeepReconnectHint,
+  VerifiedKarakeepTestResult,
+} from '@/core/karakeep-types';
 import { KarakeepMark } from './KarakeepMark';
 
 interface ConnectServerViewProps {
   readonly initialServerUrl?: string;
+  readonly reconnectHint?: KarakeepReconnectHint | null;
   readonly onConnected: (session: ConnectedKarakeepSession) => void;
   readonly onCancelSwitch?: () => void;
 }
 
+function formatReconnectNotice(hint: KarakeepReconnectHint): string {
+  switch (hint.reason) {
+    case 'legacy-plaintext-purged':
+      return 'A previously stored unencrypted API key was removed for security. Re-enter your Bearer API key to reconnect.';
+    case 'encryption-unavailable':
+      return 'Your saved API key could not be decrypted because OS credential encryption is unavailable. Re-enter your Bearer API key to connect for this session.';
+    case 'session-only-reconnect':
+      return 'Your previous connection was session-only (API key was not saved to disk). Re-enter your Bearer API key to reconnect.';
+  }
+}
+
 export const ConnectServerView: React.FC<ConnectServerViewProps> = ({
   initialServerUrl = '',
+  reconnectHint = null,
   onConnected,
   onCancelSwitch,
 }) => {
@@ -26,45 +43,32 @@ export const ConnectServerView: React.FC<ConnectServerViewProps> = ({
   const [apiKey, setApiKey] = useState('');
   const [testing, setTesting] = useState(false);
   const [connecting, setConnecting] = useState(false);
-  const [verified, setVerified] = useState<{
-    readonly serverUrl: string;
-    readonly serverOrigin: string;
-    readonly proxyBaseUrl: string;
-    readonly apiKey: string;
-    readonly user: KarakeepUserProfile;
-  } | null>(null);
+  const [verified, setVerified] = useState<VerifiedKarakeepTestResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  const probeServerAndKey = async (rawUrl: string, rawKey: string) => {
-    const trimmedUrl = rawUrl.trim();
-    const trimmedKey = rawKey.trim();
-    if (!trimmedUrl) {
-      throw new Error('Enter your Karakeep server URL (for example http://192.168.1.50:3000).');
-    }
-    if (!trimmedKey) {
-      throw new Error('Enter your Karakeep Bearer API key (from Settings → API Keys).');
-    }
-    const host = getKarakeepHostBridge();
-    if (!host) {
-      throw new Error(
-        'Karakeep Companion requires the native Nimi Desktop host proxy to connect safely to your Karakeep server.',
-      );
-    }
-    const prepared = await host.prepareServerOrigin(trimmedUrl);
-    const user = await verifyCurrentUser(prepared.proxyBaseUrl, trimmedKey);
-    return {
-      ...prepared,
-      apiKey: trimmedKey,
-      user,
-    };
-  };
 
   const handleTestConnection = async () => {
     setErrorMessage(null);
     setVerified(null);
     setTesting(true);
     try {
-      const result = await probeServerAndKey(serverUrl, apiKey);
+      const trimmedUrl = serverUrl.trim();
+      const trimmedKey = apiKey.trim();
+      if (!trimmedUrl) {
+        throw new Error('Enter your Karakeep server URL (for example http://192.168.1.50:3000).');
+      }
+      if (!trimmedKey) {
+        throw new Error('Enter your Karakeep Bearer API key (from Settings → API Keys).');
+      }
+      const host = getKarakeepHostBridge();
+      if (!host) {
+        throw new Error(
+          'Karakeep Companion requires the native Nimi Desktop host proxy to connect safely to your Karakeep server.',
+        );
+      }
+      const result = await host.testConnection({
+        serverUrl: trimmedUrl,
+        apiKey: trimmedKey,
+      });
       setServerUrl(result.serverUrl);
       setVerified(result);
     } catch (error) {
@@ -81,32 +85,25 @@ export const ConnectServerView: React.FC<ConnectServerViewProps> = ({
     setErrorMessage(null);
     setConnecting(true);
     try {
+      const trimmedUrl = serverUrl.trim();
+      const trimmedKey = apiKey.trim();
+      if (!trimmedUrl) {
+        throw new Error('Enter your Karakeep server URL (for example http://192.168.1.50:3000).');
+      }
+      if (!trimmedKey) {
+        throw new Error('Enter your Karakeep Bearer API key (from Settings → API Keys).');
+      }
       const host = getKarakeepHostBridge();
       if (!host) {
         throw new Error(
           'Karakeep Companion requires the native Nimi Desktop host proxy to save your server connection.',
         );
       }
-      const trimmedUrl = serverUrl.trim().replace(/\/+$/u, '');
-      const trimmedKey = apiKey.trim();
-      const probed =
-        verified && verified.serverUrl === trimmedUrl && verified.apiKey === trimmedKey
-          ? verified
-          : await probeServerAndKey(serverUrl, apiKey);
-      setVerified(probed);
-
-      const serverLabel = new URL(probed.serverOrigin).host;
-      const saved = await host.saveConnection({
-        serverUrl: probed.serverUrl,
-        serverOrigin: probed.serverOrigin,
-        serverLabel,
-        userId: probed.user.id,
-        userName: probed.user.name?.trim() || probed.user.email?.trim() || 'Karakeep User',
-        userEmail: probed.user.email?.trim() || null,
-        localUser: Boolean(probed.user.localUser),
-        apiKey: probed.apiKey,
-        connectedAt: new Date().toISOString(),
+      const saved = await host.connect({
+        serverUrl: trimmedUrl,
+        apiKey: trimmedKey,
       });
+      setApiKey('');
       onConnected(saved);
     } catch (error) {
       setErrorMessage(
@@ -146,6 +143,16 @@ export const ConnectServerView: React.FC<ConnectServerViewProps> = ({
         </div>
 
         <form onSubmit={handleConnect} className="mt-6 flex flex-col gap-4">
+          {reconnectHint && (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-xl border border-amber-500/35 bg-[var(--kk-amber-soft)] px-3.5 py-2.5 text-xs text-[var(--kk-amber)]"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{formatReconnectNotice(reconnectHint)}</span>
+            </div>
+          )}
+
           <div>
             <label
               htmlFor="kk-server-url"
@@ -194,8 +201,8 @@ export const ConnectServerView: React.FC<ConnectServerViewProps> = ({
               />
             </div>
             <p className="mt-1.5 text-xs text-[var(--kk-text-muted)]">
-              Verified live against <code>GET /api/v1/users/me</code>. No bundled server or demo
-              bookmarks are used.
+              Verified live against <code>GET /api/v1/users/me</code> through the scoped Electron
+              main-process proxy. No bundled server or demo bookmarks are used.
             </p>
           </div>
 
@@ -204,10 +211,10 @@ export const ConnectServerView: React.FC<ConnectServerViewProps> = ({
               <CheckCircle2 className="h-4 w-4 shrink-0" />
               <div className="min-w-0">
                 <span className="font-semibold">
-                  {verified.user.name || verified.user.email || verified.user.id}
+                  {verified.userName || verified.userEmail || verified.userId}
                 </span>
-                {verified.user.email && verified.user.name && (
-                  <span className="ml-2 text-xs opacity-90">{verified.user.email}</span>
+                {verified.userEmail && verified.userName !== verified.userEmail && (
+                  <span className="ml-2 text-xs opacity-90">{verified.userEmail}</span>
                 )}
                 <div className="truncate text-xs opacity-85">
                   Verified on {verified.serverOrigin}
@@ -252,8 +259,10 @@ export const ConnectServerView: React.FC<ConnectServerViewProps> = ({
           <p className="m-0 leading-relaxed">
             Traffic is routed exclusively to your configured Karakeep server origin through a
             scoped Electron main-process proxy that injects your Bearer API key server-side.
-            Settings are saved locally under <code>userData/karakeep-companion/</code> and erased
-            immediately on Disconnect.
+            Credentials are encrypted via OS <code>safeStorage</code> under{' '}
+            <code>userData/karakeep-companion/</code> (never persisted in plaintext; if OS
+            encryption is unavailable, your API key stays in memory for this session only) and are
+            erased immediately on Disconnect or server switch.
           </p>
         </div>
       </div>

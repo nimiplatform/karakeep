@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { NimiRequireRuntimeResult } from '@nimiplatform/app-shell';
 import type { NimiIntegrationProviderCall } from '@nimiplatform/sdk/app';
@@ -14,6 +16,7 @@ import {
   KARAKEEP_BOOKMARKS_INTEGRATION_ID,
   KarakeepBookmarksCompanion,
   type KarakeepBookmarksIntegrationClient,
+  type KarakeepCompletedCallRecord,
 } from '../../src-electron/karakeep-bookmarks-companion';
 import {
   KarakeepConnectionStore,
@@ -465,5 +468,165 @@ describe('Karakeep cross-app bookmarks integration & Reading Digest Copilot', ()
     });
     expect(cancelled.status).toBe('cancelled');
     expect(cancelSpy).toHaveBeenCalled();
+  });
+
+  it('does not duplicate bookmarks across reconnects and blocks cross-server bookmark writes after server switch', async () => {
+    const serverA = await startTestKarakeepServer({
+      validApiKey: 'ak2_reconnect_a',
+      user: { id: 'usr_a', name: 'Alice A' },
+    });
+    cleanups.push(() => serverA.close());
+
+    const serverB = await startTestKarakeepServer({
+      validApiKey: 'ak2_reconnect_b',
+      user: { id: 'usr_b', name: 'Bob B' },
+    });
+    cleanups.push(() => serverB.close());
+
+    const allowlist = new KarakeepServerOriginAllowlist(null);
+    const store = new KarakeepConnectionStore(null, allowlist);
+    await store.save({
+      serverUrl: serverA.origin,
+      serverOrigin: serverA.origin,
+      serverLabel: 'server-a.lan:3000',
+      userId: 'usr_a',
+      userName: 'Alice A',
+      userEmail: null,
+      localUser: true,
+      apiKey: serverA.validApiKey,
+      connectedAt: '2026-12-20T00:00:00Z',
+    });
+
+    const sharedCompletedCalls = new Map<string, KarakeepCompletedCallRecord>();
+    const redeliveredCall: NimiIntegrationProviderCall = {
+      callId: 'call-save-idempotent-1',
+      targetRef: 'target-kk-reconnect',
+      consumerRef: 'consumer-home',
+      consumerDisplayName: 'Nimi Home',
+      operation: BOOKMARKS_SAVE_LINK_OP,
+      inputJson: JSON.stringify({
+        url: 'https://example.org/no-duplicates-on-reconnect',
+        title: 'Reconnect Idempotency Check',
+      }),
+      inputAssets: [],
+    };
+
+    const runSingleCallSession = async (call: NimiIntegrationProviderCall) => {
+      const completed: Array<{ callId: string; resultJson: string; errorCode: string }> = [];
+      let pollCount = 0;
+      let ref: KarakeepBookmarksCompanion | null = null;
+      const client: KarakeepBookmarksIntegrationClient = {
+        registerProvider: vi.fn(async (spec) => ({
+          targetRef: call.targetRef,
+          integrationId: spec.integrationId,
+          displayName: spec.displayName ?? 'Karakeep',
+          kind: 'app' as const,
+          accountLabel: '',
+          available: true,
+          skill: spec.skill ?? '',
+          operations: [...spec.operations],
+          permittedOperations: [],
+        })),
+        pollProvider: vi.fn(async () => {
+          pollCount += 1;
+          if (pollCount === 1) {
+            return { calls: [call], canceledCallIds: [] };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          ref?.stop();
+          return { calls: [], canceledCallIds: [] };
+        }),
+        completeProvider: vi.fn(async (payload) => {
+          completed.push({
+            callId: payload.callId,
+            resultJson: payload.resultJson ?? '',
+            errorCode: payload.errorCode ?? '',
+          });
+          return { accepted: true };
+        }),
+        unregisterProvider: vi.fn(async () => ({ removed: true })),
+      };
+      const instance = new KarakeepBookmarksCompanion(
+        client,
+        store,
+        allowlist,
+        undefined,
+        sharedCompletedCalls,
+      );
+      ref = instance;
+      await instance.serve();
+      return completed;
+    };
+
+    // Session 1 saves the link on Server A
+    const firstCompletions = await runSingleCallSession(redeliveredCall);
+    expect(firstCompletions).toHaveLength(1);
+    expect(firstCompletions[0]?.errorCode).toBe('');
+    expect(serverA.recordedCreatedBookmarks).toHaveLength(1);
+
+    // Session 2 (after reconnect) receives the same callId again -> MUST NOT duplicate POST to Server A
+    const secondCompletions = await runSingleCallSession(redeliveredCall);
+    expect(secondCompletions).toHaveLength(1);
+    expect(secondCompletions[0]?.resultJson).toBe(firstCompletions[0]?.resultJson);
+    expect(serverA.recordedCreatedBookmarks).toHaveLength(1);
+
+    // Switch active server from A -> B
+    await store.save({
+      serverUrl: serverB.origin,
+      serverOrigin: serverB.origin,
+      serverLabel: 'server-b.lan:3000',
+      userId: 'usr_b',
+      userName: 'Bob B',
+      userEmail: null,
+      localUser: true,
+      apiKey: serverB.validApiKey,
+      connectedAt: '2026-12-20T01:00:00Z',
+    });
+
+    // Replayed callId from Server A MUST NOT create a duplicate on Server B either
+    const afterSwitchReplay = await runSingleCallSession(redeliveredCall);
+    expect(afterSwitchReplay).toHaveLength(1);
+    expect(serverB.recordedCreatedBookmarks).toHaveLength(0);
+    expect(serverA.recordedCreatedBookmarks).toHaveLength(1);
+
+    // New call on Server B saves strictly to Server B (0 new items on Server A)
+    const serverBCall: NimiIntegrationProviderCall = {
+      ...redeliveredCall,
+      callId: 'call-save-server-b-2',
+      inputJson: JSON.stringify({
+        url: 'https://example.org/server-b-only',
+        title: 'Server B Item',
+      }),
+    };
+    const serverBCompletions = await runSingleCallSession(serverBCall);
+    expect(serverBCompletions[0]?.errorCode).toBe('');
+    expect(serverB.recordedCreatedBookmarks).toHaveLength(1);
+    expect(serverA.recordedCreatedBookmarks).toHaveLength(1);
+
+    // Disconnecting clears credentials & allowlist; subsequent companion writes fail closed with 0 hits
+    await store.clear();
+    const afterDisconnectCall: NimiIntegrationProviderCall = {
+      ...redeliveredCall,
+      callId: 'call-save-after-disconnect-3',
+      inputJson: JSON.stringify({
+        url: 'https://example.org/must-not-save-when-disconnected',
+      }),
+    };
+    const disconnectedCompletions = await runSingleCallSession(afterDisconnectCall);
+    expect(disconnectedCompletions[0]?.errorCode).toBe('KARAKEEP_NOT_CONNECTED');
+    expect(serverA.recordedCreatedBookmarks).toHaveLength(1);
+    expect(serverB.recordedCreatedBookmarks).toHaveLength(1);
+  });
+
+  it('enforces unconditional onSessionInvalidated handling in src-electron/main.ts without retryable retention', async () => {
+    const mainSource = await readFile(
+      path.resolve(process.cwd(), 'src-electron', 'main.ts'),
+      'utf8',
+    );
+    const invalidatedBlock = mainSource.match(/onSessionInvalidated:\s*\([^)]*\)\s*=>\s*\{[\s\S]*?\},/u);
+    expect(invalidatedBlock).not.toBeNull();
+    expect(invalidatedBlock?.[0]).not.toMatch(/retryable/i);
+    expect(invalidatedBlock?.[0]).toContain('companion?.stop()');
+    expect(invalidatedBlock?.[0]).toContain('resetAccountScopedRenderer()');
   });
 });

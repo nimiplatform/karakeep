@@ -1,16 +1,20 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
   Check,
   ExternalLink,
   Loader2,
+  Plus,
   Save,
   Sparkles,
   Star,
   X,
 } from 'lucide-react';
 import {
+  attachBookmarkTags,
+  detachBookmarkTags,
   extractReadableParagraphsFromHtml,
+  fetchBookmarkDetail,
   getAssetUrl,
   getBookmarkDisplayTitle,
   getBookmarkPreviewAssetId,
@@ -40,14 +44,23 @@ export const ArticleReaderPane: React.FC<ArticleReaderPaneProps> = ({
 }) => {
   const [titleDraft, setTitleDraft] = useState(getBookmarkDisplayTitle(bookmark));
   const [noteDraft, setNoteDraft] = useState(bookmark.note ?? '');
+  const [tagDraft, setTagDraft] = useState('');
+  const [updatingTags, setUpdatingTags] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [imageFailed, setImageFailed] = useState(false);
 
+  const sessionKey = `${session.serverOrigin}::${session.userId}::${session.connectionId ?? session.connectedAt}`;
+  const latestSessionKeyRef = useRef(sessionKey);
+  useEffect(() => {
+    latestSessionKeyRef.current = sessionKey;
+  }, [sessionKey]);
+
   useEffect(() => {
     setTitleDraft(getBookmarkDisplayTitle(bookmark));
     setNoteDraft(bookmark.note ?? '');
+    setTagDraft('');
     setError(null);
     setSavedNotice(false);
     setImageFailed(false);
@@ -63,6 +76,7 @@ export const ArticleReaderPane: React.FC<ArticleReaderPaneProps> = ({
       : [];
 
   const handleSaveMeta = async () => {
+    const capturedSessionKey = sessionKey;
     setSaving(true);
     setError(null);
     setSavedNotice(false);
@@ -72,6 +86,9 @@ export const ArticleReaderPane: React.FC<ArticleReaderPaneProps> = ({
         title: cleanTitle || null,
         note: noteDraft,
       });
+      if (latestSessionKeyRef.current !== capturedSessionKey) {
+        return;
+      }
       onUpdated({
         ...bookmark,
         title: cleanTitle || null,
@@ -80,20 +97,82 @@ export const ArticleReaderPane: React.FC<ArticleReaderPaneProps> = ({
       setSavedNotice(true);
       window.setTimeout(() => setSavedNotice(false), 2000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save changes to Karakeep server.');
+      if (latestSessionKeyRef.current === capturedSessionKey) {
+        setError(err instanceof Error ? err.message : 'Failed to save changes to Karakeep server.');
+      }
     } finally {
       setSaving(false);
     }
   };
 
   const handleToggleFlag = async (field: 'favourited' | 'archived') => {
+    const capturedSessionKey = sessionKey;
     setError(null);
     const nextValue = !bookmark[field];
     try {
       await updateBookmark(session, bookmark.id, { [field]: nextValue });
+      if (latestSessionKeyRef.current !== capturedSessionKey) {
+        return;
+      }
       onUpdated({ ...bookmark, [field]: nextValue });
     } catch (err) {
-      setError(err instanceof Error ? err.message : `Failed to update ${field} state.`);
+      if (latestSessionKeyRef.current === capturedSessionKey) {
+        setError(err instanceof Error ? err.message : `Failed to update ${field} state.`);
+      }
+    }
+  };
+
+  const handleAttachTag = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const cleanTag = tagDraft.trim().replace(/^#+/u, '');
+    if (!cleanTag || updatingTags) {
+      return;
+    }
+    const capturedSessionKey = sessionKey;
+    setUpdatingTags(true);
+    setError(null);
+    try {
+      await attachBookmarkTags(session, bookmark.id, [cleanTag]);
+      if (latestSessionKeyRef.current !== capturedSessionKey) {
+        return;
+      }
+      const refreshed = await fetchBookmarkDetail(session, bookmark.id);
+      if (latestSessionKeyRef.current !== capturedSessionKey) {
+        return;
+      }
+      onUpdated(refreshed);
+      setTagDraft('');
+    } catch (err) {
+      if (latestSessionKeyRef.current === capturedSessionKey) {
+        setError(err instanceof Error ? err.message : 'Failed to attach tag on Karakeep server.');
+      }
+    } finally {
+      setUpdatingTags(false);
+    }
+  };
+
+  const handleDetachTag = async (tagId: string) => {
+    if (updatingTags) {
+      return;
+    }
+    const capturedSessionKey = sessionKey;
+    setUpdatingTags(true);
+    setError(null);
+    try {
+      await detachBookmarkTags(session, bookmark.id, [tagId]);
+      if (latestSessionKeyRef.current !== capturedSessionKey) {
+        return;
+      }
+      onUpdated({
+        ...bookmark,
+        tags: bookmark.tags.filter((tag) => tag.id !== tagId),
+      });
+    } catch (err) {
+      if (latestSessionKeyRef.current === capturedSessionKey) {
+        setError(err instanceof Error ? err.message : 'Failed to remove tag on Karakeep server.');
+      }
+    } finally {
+      setUpdatingTags(false);
     }
   };
 
@@ -191,18 +270,44 @@ export const ArticleReaderPane: React.FC<ArticleReaderPaneProps> = ({
             </div>
           )}
 
-          {bookmark.tags.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 pt-1">
-              {bookmark.tags.map((tag) => (
-                <span
-                  key={tag.id}
-                  className="rounded-full border border-[var(--kk-border)] bg-[var(--kk-bg-elevated)] px-2.5 py-0.5 text-xs text-[var(--kk-text-muted)]"
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            {bookmark.tags.map((tag) => (
+              <span
+                key={tag.id}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--kk-border)] bg-[var(--kk-bg-elevated)] px-2.5 py-0.5 text-xs text-[var(--kk-text-muted)]"
+              >
+                <span>#{tag.name}</span>
+                <button
+                  type="button"
+                  disabled={updatingTags}
+                  onClick={() => void handleDetachTag(tag.id)}
+                  aria-label={`Remove tag ${tag.name}`}
+                  className="rounded-full p-0.5 text-[var(--kk-text-muted)] hover:text-[var(--kk-rose)] disabled:opacity-50"
                 >
-                  #{tag.name}
-                </span>
-              ))}
-            </div>
-          )}
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </span>
+            ))}
+            <form onSubmit={handleAttachTag} className="inline-flex items-center gap-1">
+              <input
+                type="text"
+                aria-label="Add tag"
+                value={tagDraft}
+                onChange={(e) => setTagDraft(e.target.value)}
+                placeholder="Add tag..."
+                disabled={updatingTags}
+                className="w-24 rounded-full border border-[var(--kk-border)] bg-[var(--kk-bg-elevated)] px-2.5 py-0.5 text-xs text-[var(--kk-text)] placeholder:text-[var(--kk-text-muted)]/60 focus:border-[var(--kk-accent)] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={updatingTags || !tagDraft.trim()}
+                aria-label="Attach tag"
+                className="inline-flex items-center rounded-full border border-[var(--kk-border)] bg-[var(--kk-surface-muted)] p-1 text-[var(--kk-text-muted)] hover:text-[var(--kk-text)] disabled:opacity-50"
+              >
+                <Plus className="h-3 w-3" />
+              </button>
+            </form>
+          </div>
         </div>
 
         {previewUrl && (

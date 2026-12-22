@@ -49,14 +49,21 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
   res.end(JSON.stringify(payload));
 }
 
-export async function startTestKarakeepServer(): Promise<TestKarakeepServerHandle> {
-  const validApiKey = 'ak2_test_karakeep_secret_token_9f3c';
+export interface TestKarakeepServerOptions {
+  readonly validApiKey?: string;
+  readonly user?: Partial<KarakeepUserProfile>;
+}
+
+export async function startTestKarakeepServer(
+  options: TestKarakeepServerOptions = {},
+): Promise<TestKarakeepServerHandle> {
+  const validApiKey = options.validApiKey ?? 'ak2_test_karakeep_secret_token_9f3c';
   const user: KarakeepUserProfile = {
-    id: 'usr_karakeep_01',
-    name: 'Ada Lovelace',
-    email: 'ada@karakeep.test',
-    image: null,
-    localUser: true,
+    id: options.user?.id ?? 'usr_karakeep_01',
+    name: options.user?.name ?? 'Ada Lovelace',
+    email: options.user?.email ?? 'ada@karakeep.test',
+    image: options.user?.image ?? null,
+    localUser: options.user?.localUser ?? true,
   };
 
   let totalRequests = 0;
@@ -391,6 +398,70 @@ export async function startTestKarakeepServer(): Promise<TestKarakeepServerHandl
 
       sendJson(res, 400, { error: 'Invalid bookmark payload' });
       return;
+    }
+
+    // POST / DELETE /api/v1/bookmarks/:bookmarkId/tags
+    const bookmarkTagsMatch = /^\/api\/v1\/bookmarks\/([^/]+)\/tags$/u.exec(url.pathname);
+    if (bookmarkTagsMatch) {
+      const id = decodeURIComponent(bookmarkTagsMatch[1]!);
+      const existing = bookmarks.get(id);
+      if (!existing) {
+        sendJson(res, 404, { error: 'Bookmark not found' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const tagEntries = Array.isArray(body.tags) ? body.tags : [];
+      if (method === 'POST') {
+        const attached: string[] = [];
+        const nextTags = [...existing.tags];
+        for (const entry of tagEntries) {
+          if (!entry || typeof entry !== 'object') continue;
+          const tagName = typeof (entry as { tagName?: unknown }).tagName === 'string'
+            ? (entry as { tagName: string }).tagName.trim()
+            : '';
+          if (!tagName) continue;
+          let tagObj = tags.find((t) => t.name.toLowerCase() === tagName.toLowerCase());
+          if (!tagObj) {
+            tagObj = {
+              id: `tag_${tagName.toLowerCase().replace(/[^a-z0-9]+/gu, '_')}`,
+              name: tagName,
+              numBookmarks: 0,
+              numBookmarksByAttachedType: { ai: 0, human: 0 },
+            };
+            tags.push(tagObj);
+          }
+          if (!nextTags.some((t) => t.id === tagObj.id)) {
+            nextTags.push({ id: tagObj.id, name: tagObj.name, attachedBy: 'human' });
+            attached.push(tagObj.id);
+          }
+        }
+        bookmarks.set(id, { ...existing, tags: nextTags });
+        sendJson(res, 200, { attached });
+        return;
+      }
+      if (method === 'DELETE') {
+        const detached: string[] = [];
+        const idsToRemove = new Set<string>();
+        for (const entry of tagEntries) {
+          if (!entry || typeof entry !== 'object') continue;
+          const tagId = typeof (entry as { tagId?: unknown }).tagId === 'string'
+            ? (entry as { tagId: string }).tagId.trim()
+            : '';
+          if (tagId) {
+            idsToRemove.add(tagId);
+          }
+        }
+        const nextTags = existing.tags.filter((t) => {
+          if (idsToRemove.has(t.id)) {
+            detached.push(t.id);
+            return false;
+          }
+          return true;
+        });
+        bookmarks.set(id, { ...existing, tags: nextTags });
+        sendJson(res, 200, { detached });
+        return;
+      }
     }
 
     // GET / PATCH /api/v1/bookmarks/:bookmarkId

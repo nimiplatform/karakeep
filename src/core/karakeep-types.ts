@@ -111,6 +111,18 @@ export interface KarakeepTag {
   };
 }
 
+export type KarakeepReconnectReason =
+  | 'legacy-plaintext-purged'
+  | 'encryption-unavailable'
+  | 'session-only-reconnect';
+
+export interface KarakeepReconnectHint {
+  readonly serverUrl: string;
+  readonly serverLabel: string;
+  readonly userName: string;
+  readonly reason: KarakeepReconnectReason;
+}
+
 export interface ConnectedKarakeepSession {
   readonly serverUrl: string;
   readonly serverOrigin: string;
@@ -121,15 +133,11 @@ export interface ConnectedKarakeepSession {
   readonly localUser: boolean;
   readonly connectedAt: string;
   readonly proxyBaseUrl: string;
+  readonly connectionId?: string;
+  readonly sessionOnly?: boolean;
 }
 
-export interface PreparedKarakeepOrigin {
-  readonly serverUrl: string;
-  readonly serverOrigin: string;
-  readonly proxyBaseUrl: string;
-}
-
-export interface KarakeepSaveConnectionInput {
+export interface VerifiedKarakeepTestResult {
   readonly serverUrl: string;
   readonly serverOrigin: string;
   readonly serverLabel: string;
@@ -137,16 +145,21 @@ export interface KarakeepSaveConnectionInput {
   readonly userName: string;
   readonly userEmail: string | null;
   readonly localUser: boolean;
-  readonly apiKey: string;
-  readonly connectedAt: string;
 }
 
 export interface KarakeepHostBridge {
-  getConnection: () => Promise<ConnectedKarakeepSession | null>;
-  prepareServerOrigin: (serverUrl: string) => Promise<PreparedKarakeepOrigin>;
-  saveConnection: (profile: KarakeepSaveConnectionInput) => Promise<ConnectedKarakeepSession>;
-  disconnect: () => Promise<{ readonly ok: boolean }>;
-  openExternal: (url: string) => Promise<{ readonly ok: boolean }>;
+  readonly getConnection: () => Promise<ConnectedKarakeepSession | null>;
+  readonly getReconnectHint?: () => Promise<KarakeepReconnectHint | null>;
+  readonly testConnection: (payload: {
+    readonly serverUrl: string;
+    readonly apiKey: string;
+  }) => Promise<VerifiedKarakeepTestResult>;
+  readonly connect: (payload: {
+    readonly serverUrl: string;
+    readonly apiKey: string;
+  }) => Promise<ConnectedKarakeepSession>;
+  readonly disconnect: () => Promise<{ readonly ok: boolean }>;
+  readonly openExternal: (url: string) => Promise<{ readonly ok: boolean }>;
 }
 
 declare global {

@@ -3,9 +3,19 @@ import type { NimiIntegrationProviderCall } from '@nimiplatform/sdk/app';
 import {
   encodeKarakeepProxyBaseUrl,
   handleKarakeepProxyRequest,
+  INTERNAL_KARAKEEP_COMPANION_ORIGIN,
+  KARAKEEP_CONNECTION_ID_HEADER,
+  type KarakeepConnectionProfile,
   type KarakeepConnectionStore,
   type KarakeepServerOriginAllowlist,
 } from './karakeep-proxy.js';
+
+export interface KarakeepCompletedCallRecord {
+  readonly resultJson: string;
+  readonly errorCode: string;
+}
+
+const MAX_COMPLETED_CALL_CACHE = 256;
 
 export type KarakeepBookmarksIntegrationClient = Pick<
   NimiElectronAppBusinessServices['integration'],
@@ -19,7 +29,7 @@ export const BOOKMARKS_LIST_OP = 'bookmarks.list';
 export const BOOKMARKS_SEARCH_OP = 'bookmarks.search';
 export const BOOKMARKS_SAVE_LINK_OP = 'bookmarks.save_link';
 
-const INTERNAL_COMPANION_ORIGIN = 'https://karakeep.invalid';
+const INTERNAL_COMPANION_ORIGIN = INTERNAL_KARAKEEP_COMPANION_ORIGIN;
 
 export const KARAKEEP_BOOKMARK_OPERATIONS = [
   {
@@ -262,6 +272,7 @@ export class KarakeepBookmarksCompanion {
     private readonly connectionStore: KarakeepConnectionStore,
     private readonly allowlist: KarakeepServerOriginAllowlist,
     private readonly fetchImpl?: typeof fetch,
+    private readonly completedCalls: Map<string, KarakeepCompletedCallRecord> = new Map(),
   ) {}
 
   getTargetRef(): string | undefined {
@@ -313,6 +324,7 @@ export class KarakeepBookmarksCompanion {
   }
 
   private async requestConnectedKarakeep<T>(options: {
+    readonly profile: KarakeepConnectionProfile;
     readonly apiPathWithQuery: string;
     readonly method: 'GET' | 'POST';
     readonly body?: Record<string, unknown>;
@@ -321,9 +333,9 @@ export class KarakeepBookmarksCompanion {
     readonly serverLabel: string;
     readonly data: T;
   }> {
-    const profile = this.connectionStore.get();
-    if (!profile) {
-      throw new Error('KARAKEEP_NOT_CONNECTED');
+    const { profile } = options;
+    if (this.connectionStore.getActiveConnectionId() !== profile.connectionId) {
+      throw new Error('KARAKEEP_CONNECTION_CHANGED');
     }
 
     const proxyBase = encodeKarakeepProxyBaseUrl(profile.serverUrl, INTERNAL_COMPANION_ORIGIN);
@@ -335,6 +347,7 @@ export class KarakeepBookmarksCompanion {
     const headers: Record<string, string> = {
       accept: 'application/json',
       origin: INTERNAL_COMPANION_ORIGIN,
+      [KARAKEEP_CONNECTION_ID_HEADER]: profile.connectionId,
     };
     let serializedBody: string | undefined;
     if (options.body !== undefined) {
@@ -353,11 +366,16 @@ export class KarakeepBookmarksCompanion {
       allowlist: this.allowlist,
       fetchImpl: this.fetchImpl,
       getActiveAuthHeaders: (origin) => this.connectionStore.getAuthHeadersForOrigin(origin),
+      getActiveConnectionId: () => this.connectionStore.getActiveConnectionId(),
+      getActiveServerBasePath: (origin) => this.connectionStore.getBasePathnameForOrigin(origin),
       rendererOrigin: INTERNAL_COMPANION_ORIGIN,
       signal: options.signal,
       timeoutMs: 15_000,
     });
 
+    if (resp.status === 409) {
+      throw new Error('KARAKEEP_CONNECTION_CHANGED');
+    }
     if (!resp.ok) {
       throw new Error(`KARAKEEP_UPSTREAM_${resp.status}`);
     }
@@ -433,6 +451,7 @@ export class KarakeepBookmarksCompanion {
           readonly bookmarks?: unknown;
           readonly nextCursor?: unknown;
         }>({
+          profile,
           apiPathWithQuery: `${apiPath}?${params.toString()}`,
           method: 'GET',
           signal,
@@ -480,6 +499,7 @@ export class KarakeepBookmarksCompanion {
           readonly bookmarks?: unknown;
           readonly nextCursor?: unknown;
         }>({
+          profile,
           apiPathWithQuery: `/api/v1/bookmarks/search?${params.toString()}`,
           method: 'GET',
           signal,
@@ -544,6 +564,7 @@ export class KarakeepBookmarksCompanion {
         }
 
         const { serverLabel, data } = await this.requestConnectedKarakeep<Record<string, unknown>>({
+          profile,
           apiPathWithQuery: '/api/v1/bookmarks',
           method: 'POST',
           body: payload,
@@ -578,7 +599,33 @@ export class KarakeepBookmarksCompanion {
     );
   }
 
+  private recordCompletedCall(callId: string, outcome: KarakeepCompletedCallRecord): void {
+    if (this.completedCalls.size >= MAX_COMPLETED_CALL_CACHE) {
+      const oldestKey = this.completedCalls.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.completedCalls.delete(oldestKey);
+      }
+    }
+    this.completedCalls.set(callId, outcome);
+  }
+
   private async handleCall(call: NimiIntegrationProviderCall): Promise<void> {
+    if (this.active.has(call.callId)) {
+      return;
+    }
+
+    const previous = this.completedCalls.get(call.callId);
+    if (previous) {
+      if (!this.lifetime.signal.aborted) {
+        await this.integration.completeProvider({
+          callId: call.callId,
+          resultJson: previous.resultJson,
+          errorCode: previous.errorCode,
+        });
+      }
+      return;
+    }
+
     const controller = new AbortController();
     this.active.set(call.callId, controller);
     try {
@@ -591,6 +638,9 @@ export class KarakeepBookmarksCompanion {
           error instanceof Error && /^KARAKEEP_[A-Z0-9_]+$/u.test(error.message)
             ? error.message
             : 'KARAKEEP_REQUEST_FAILED';
+      }
+      if (!controller.signal.aborted) {
+        this.recordCompletedCall(call.callId, { resultJson, errorCode });
       }
       if (controller.signal.aborted || this.lifetime.signal.aborted) {
         return;

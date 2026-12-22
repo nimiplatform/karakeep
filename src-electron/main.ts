@@ -6,6 +6,7 @@ import {
   Menu,
   net,
   protocol,
+  safeStorage,
   session,
   shell,
   webContents,
@@ -17,6 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   KarakeepBookmarksCompanion,
   validateBookmarkSaveUrl,
+  type KarakeepCompletedCallRecord,
 } from './karakeep-bookmarks-companion.js';
 import {
   encodeKarakeepProxyBaseUrl,
@@ -24,9 +26,9 @@ import {
   isKarakeepProxyPathname,
   KarakeepConnectionStore,
   KarakeepServerOriginAllowlist,
-  normalizeKarakeepServerUrl,
   toPublicConnectionProfile,
-  type KarakeepConnectionProfile,
+  verifyKarakeepServerConnection,
+  type KarakeepSecretCipher,
 } from './karakeep-proxy.js';
 
 declare const __NIMI_ELECTRON_PRODUCTION__: boolean;
@@ -83,6 +85,8 @@ let quitting = false;
 let allowlist: KarakeepServerOriginAllowlist | undefined;
 let connectionStore: KarakeepConnectionStore | undefined;
 let companion: KarakeepBookmarksCompanion | undefined;
+let connectionMutationEpoch = 0;
+const completedCompanionCalls = new Map<string, KarakeepCompletedCallRecord>();
 
 app.setName('Karakeep');
 if (process.platform === 'win32') {
@@ -112,6 +116,18 @@ function assertAllowedIpcSender(event: Electron.IpcMainInvokeEvent): void {
   }
 }
 
+const electronSafeStorageCipher: KarakeepSecretCipher = {
+  isAvailable: () => {
+    try {
+      return safeStorage.isEncryptionAvailable();
+    } catch {
+      return false;
+    }
+  },
+  encrypt: (plaintext) => safeStorage.encryptString(plaintext).toString('base64'),
+  decrypt: (ciphertext) => safeStorage.decryptString(Buffer.from(ciphertext, 'base64')),
+};
+
 void app.whenReady().then(async () => {
   if (process.platform === 'darwin' && !IS_PRODUCTION_BUNDLE && windowIcon) {
     app.dock?.setIcon(windowIcon);
@@ -123,8 +139,10 @@ void app.whenReady().then(async () => {
   connectionStore = new KarakeepConnectionStore(
     path.join(companionDir, CONNECTION_FILENAME),
     allowlist,
+    electronSafeStorageCipher,
   );
-  await connectionStore.load();
+  const loadedConnection = await connectionStore.load();
+  await allowlist.syncOrigins(loadedConnection ? [loadedConnection.serverOrigin] : []);
 
   registerNimiElectronAppBridge({
     allowedRendererUrls,
@@ -145,6 +163,8 @@ void app.whenReady().then(async () => {
         services.integration,
         connectionStore,
         allowlist,
+        undefined,
+        completedCompanionCalls,
       );
       companion = nextCompanion;
       void nextCompanion.serve().catch((error: unknown) => {
@@ -177,40 +197,49 @@ void app.whenReady().then(async () => {
     };
   });
 
+  ipcMain.handle('karakeep:get-reconnect-hint', async (event) => {
+    assertAllowedIpcSender(event);
+    return connectionStore?.getReconnectHint() ?? null;
+  });
+
   ipcMain.handle(
-    'karakeep:prepare-server-origin',
-    async (event, payload: { serverUrl?: unknown }) => {
+    'karakeep:test-connection',
+    async (event, payload: { serverUrl?: unknown; apiKey?: unknown }) => {
       assertAllowedIpcSender(event);
-      if (!allowlist) {
-        throw new Error('Karakeep proxy allowlist is not initialized.');
-      }
-      const rawUrl = typeof payload?.serverUrl === 'string' ? payload.serverUrl : '';
-      const serverUrl = normalizeKarakeepServerUrl(rawUrl);
-      const serverOrigin = new URL(serverUrl).origin;
-      const activeOrigin = connectionStore?.get()?.serverOrigin;
-      const originsToKeep =
-        activeOrigin && activeOrigin !== serverOrigin
-          ? [activeOrigin, serverOrigin]
-          : [serverOrigin];
-      await allowlist.syncOrigins(originsToKeep);
-      return {
-        serverUrl,
-        serverOrigin,
-        proxyBaseUrl: encodeKarakeepProxyBaseUrl(serverUrl, renderer.origin),
-      };
+      const serverUrl = typeof payload?.serverUrl === 'string' ? payload.serverUrl : '';
+      const apiKey = typeof payload?.apiKey === 'string' ? payload.apiKey : '';
+      return verifyKarakeepServerConnection({ serverUrl, apiKey });
     },
   );
 
   ipcMain.handle(
-    'karakeep:save-connection',
-    async (event, payload: { profile?: unknown }) => {
+    'karakeep:connect',
+    async (event, payload: { serverUrl?: unknown; apiKey?: unknown }) => {
       assertAllowedIpcSender(event);
       if (!connectionStore) {
         throw new Error('Karakeep connection store is not initialized.');
       }
-      const saved = await connectionStore.save(
-        payload?.profile as Partial<KarakeepConnectionProfile>,
-      );
+      const connectEpoch = ++connectionMutationEpoch;
+      const serverUrl = typeof payload?.serverUrl === 'string' ? payload.serverUrl : '';
+      const apiKey = typeof payload?.apiKey === 'string' ? payload.apiKey : '';
+      const verified = await verifyKarakeepServerConnection({ serverUrl, apiKey });
+      if (connectEpoch !== connectionMutationEpoch) {
+        throw new Error('Connection attempt was superseded by a newer connect or disconnect.');
+      }
+      const saved = await connectionStore.save({
+        serverUrl: verified.serverUrl,
+        serverOrigin: verified.serverOrigin,
+        serverLabel: verified.serverLabel,
+        userId: verified.userId,
+        userName: verified.userName,
+        userEmail: verified.userEmail,
+        localUser: verified.localUser,
+        apiKey,
+        connectedAt: new Date().toISOString(),
+      });
+      if (connectEpoch !== connectionMutationEpoch) {
+        throw new Error('Connection attempt was superseded by a newer connect or disconnect.');
+      }
       const pub = toPublicConnectionProfile(saved);
       return {
         ...pub,
@@ -221,6 +250,7 @@ void app.whenReady().then(async () => {
 
   ipcMain.handle('karakeep:disconnect', async (event) => {
     assertAllowedIpcSender(event);
+    connectionMutationEpoch += 1;
     if (!connectionStore) {
       return { ok: true };
     }
@@ -245,7 +275,7 @@ void app.whenReady().then(async () => {
     }
 
     if (isKarakeepProxyPathname(url.pathname)) {
-      if (!allowlist) {
+      if (!allowlist || !connectionStore) {
         return Response.json(
           { error: 'Karakeep proxy is not ready.' },
           { status: 503 },
@@ -254,6 +284,9 @@ void app.whenReady().then(async () => {
       return handleKarakeepProxyRequest(request, {
         allowlist,
         getActiveAuthHeaders: (origin) => connectionStore?.getAuthHeadersForOrigin(origin) ?? null,
+        getActiveConnectionId: () => connectionStore?.getActiveConnectionId() ?? null,
+        getActiveServerBasePath: (origin) =>
+          connectionStore?.getBasePathnameForOrigin(origin) ?? null,
         rendererOrigin: renderer.origin,
       });
     }

@@ -5,14 +5,60 @@ import type {
   KarakeepList,
   KarakeepPaginatedBookmarks,
   KarakeepTag,
-  KarakeepUserProfile,
 } from './karakeep-types';
+
+const KARAKEEP_CONNECTION_ID_HEADER = 'x-karakeep-connection-id';
 
 export function getKarakeepHostBridge(): KarakeepHostBridge | null {
   if (typeof window === 'undefined' || !window.karakeepNimiHost) {
     return null;
   }
   return window.karakeepNimiHost;
+}
+
+export function mergeBookmarksById(
+  existing: readonly KarakeepBookmark[],
+  incoming: readonly KarakeepBookmark[],
+  mode: 'replace' | 'append' | 'prepend' = 'replace',
+): readonly KarakeepBookmark[] {
+  const seen = new Set<string>();
+  const ordered: KarakeepBookmark[] = [];
+  const pushUnique = (items: readonly KarakeepBookmark[]) => {
+    for (const item of items) {
+      if (!item?.id || seen.has(item.id)) {
+        continue;
+      }
+      seen.add(item.id);
+      ordered.push(item);
+    }
+  };
+
+  if (mode === 'replace') {
+    pushUnique(incoming);
+    return ordered;
+  }
+  if (mode === 'prepend') {
+    pushUnique(incoming);
+    pushUnique(existing);
+    return ordered;
+  }
+  pushUnique(existing);
+  pushUnique(incoming);
+  return ordered;
+}
+
+function buildSessionRequestInit(
+  session: Pick<ConnectedKarakeepSession, 'connectionId'>,
+  init: RequestInit = {},
+): RequestInit {
+  const headers = new Headers(init.headers);
+  if (session.connectionId) {
+    headers.set(KARAKEEP_CONNECTION_ID_HEADER, session.connectionId);
+  }
+  return {
+    ...init,
+    headers,
+  };
 }
 
 async function parseErrorMessage(response: Response): Promise<string> {
@@ -52,31 +98,6 @@ async function karakeepJsonRequest<T>(
   return (await response.json()) as T;
 }
 
-export async function verifyCurrentUser(
-  proxyBaseUrl: string,
-  apiKey: string,
-  fetchImpl: typeof fetch = globalThis.fetch,
-): Promise<KarakeepUserProfile> {
-  const trimmedKey = apiKey.trim();
-  if (!trimmedKey) {
-    throw new Error('Enter a Karakeep Bearer API key.');
-  }
-  const data = await karakeepJsonRequest<KarakeepUserProfile>(
-    `${proxyBaseUrl}/api/v1/users/me`,
-    {
-      method: 'GET',
-      headers: {
-        authorization: `Bearer ${trimmedKey}`,
-      },
-    },
-    fetchImpl,
-  );
-  if (!data || typeof data.id !== 'string' || !data.id.trim()) {
-    throw new Error('Unexpected response from Karakeep /api/v1/users/me.');
-  }
-  return data;
-}
-
 export interface FetchBookmarksOptions {
   readonly archived?: boolean;
   readonly favourited?: boolean;
@@ -84,6 +105,7 @@ export interface FetchBookmarksOptions {
   readonly limit?: number;
   readonly cursor?: string;
   readonly includeContent?: boolean;
+  readonly signal?: AbortSignal;
 }
 
 export async function fetchBookmarks(
@@ -106,7 +128,10 @@ export async function fetchBookmarks(
   }
   return karakeepJsonRequest<KarakeepPaginatedBookmarks>(
     `${session.proxyBaseUrl}/api/v1/bookmarks?${params.toString()}`,
-    { method: 'GET' },
+    buildSessionRequestInit(session, {
+      method: 'GET',
+      ...(options.signal ? { signal: options.signal } : {}),
+    }),
     fetchImpl,
   );
 }
@@ -117,6 +142,7 @@ export interface SearchBookmarksOptions {
   readonly limit?: number;
   readonly cursor?: string;
   readonly includeContent?: boolean;
+  readonly signal?: AbortSignal;
 }
 
 export async function searchBookmarks(
@@ -139,7 +165,10 @@ export async function searchBookmarks(
   }
   return karakeepJsonRequest<KarakeepPaginatedBookmarks>(
     `${session.proxyBaseUrl}/api/v1/bookmarks/search?${params.toString()}`,
-    { method: 'GET' },
+    buildSessionRequestInit(session, {
+      method: 'GET',
+      ...(options.signal ? { signal: options.signal } : {}),
+    }),
     fetchImpl,
   );
 }
@@ -148,10 +177,14 @@ export async function fetchBookmarkDetail(
   session: ConnectedKarakeepSession,
   bookmarkId: string,
   fetchImpl: typeof fetch = globalThis.fetch,
+  signal?: AbortSignal,
 ): Promise<KarakeepBookmark> {
   return karakeepJsonRequest<KarakeepBookmark>(
     `${session.proxyBaseUrl}/api/v1/bookmarks/${encodeURIComponent(bookmarkId)}?includeContent=true`,
-    { method: 'GET' },
+    buildSessionRequestInit(session, {
+      method: 'GET',
+      ...(signal ? { signal } : {}),
+    }),
     fetchImpl,
   );
 }
@@ -188,11 +221,11 @@ export async function createLinkBookmark(
   }
   return karakeepJsonRequest<KarakeepBookmark>(
     `${session.proxyBaseUrl}/api/v1/bookmarks`,
-    {
+    buildSessionRequestInit(session, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
-    },
+    }),
     fetchImpl,
   );
 }
@@ -233,11 +266,11 @@ export async function createTextBookmark(
   }
   return karakeepJsonRequest<KarakeepBookmark>(
     `${session.proxyBaseUrl}/api/v1/bookmarks`,
-    {
+    buildSessionRequestInit(session, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
-    },
+    }),
     fetchImpl,
   );
 }
@@ -258,22 +291,74 @@ export async function updateBookmark(
 ): Promise<Partial<KarakeepBookmark> & { readonly id: string }> {
   return karakeepJsonRequest<Partial<KarakeepBookmark> & { readonly id: string }>(
     `${session.proxyBaseUrl}/api/v1/bookmarks/${encodeURIComponent(bookmarkId)}`,
-    {
+    buildSessionRequestInit(session, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(patch),
-    },
+    }),
     fetchImpl,
   );
+}
+
+export async function attachBookmarkTags(
+  session: ConnectedKarakeepSession,
+  bookmarkId: string,
+  tagNames: readonly string[],
+  fetchImpl: typeof fetch = globalThis.fetch,
+): Promise<{ readonly attached: readonly string[] }> {
+  const cleaned = [...new Set(tagNames.map((name) => name.trim()).filter(Boolean))];
+  if (cleaned.length === 0) {
+    return { attached: [] };
+  }
+  const data = await karakeepJsonRequest<{ readonly attached?: readonly string[] }>(
+    `${session.proxyBaseUrl}/api/v1/bookmarks/${encodeURIComponent(bookmarkId)}/tags`,
+    buildSessionRequestInit(session, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tags: cleaned.map((tagName) => ({ tagName })) }),
+    }),
+    fetchImpl,
+  );
+  return {
+    attached: Array.isArray(data.attached) ? data.attached : [],
+  };
+}
+
+export async function detachBookmarkTags(
+  session: ConnectedKarakeepSession,
+  bookmarkId: string,
+  tagIds: readonly string[],
+  fetchImpl: typeof fetch = globalThis.fetch,
+): Promise<{ readonly detached: readonly string[] }> {
+  const cleaned = [...new Set(tagIds.map((id) => id.trim()).filter(Boolean))];
+  if (cleaned.length === 0) {
+    return { detached: [] };
+  }
+  const data = await karakeepJsonRequest<{ readonly detached?: readonly string[] }>(
+    `${session.proxyBaseUrl}/api/v1/bookmarks/${encodeURIComponent(bookmarkId)}/tags`,
+    buildSessionRequestInit(session, {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tags: cleaned.map((tagId) => ({ tagId })) }),
+    }),
+    fetchImpl,
+  );
+  return {
+    detached: Array.isArray(data.detached) ? data.detached : [],
+  };
 }
 
 export async function fetchLists(
   session: ConnectedKarakeepSession,
   fetchImpl: typeof fetch = globalThis.fetch,
+  signal?: AbortSignal,
 ): Promise<readonly KarakeepList[]> {
   const data = await karakeepJsonRequest<{ readonly lists?: readonly KarakeepList[] }>(
     `${session.proxyBaseUrl}/api/v1/lists`,
-    { method: 'GET' },
+    buildSessionRequestInit(session, {
+      method: 'GET',
+      ...(signal ? { signal } : {}),
+    }),
     fetchImpl,
   );
   return Array.isArray(data.lists) ? data.lists : [];
@@ -282,7 +367,12 @@ export async function fetchLists(
 export async function fetchListBookmarks(
   session: ConnectedKarakeepSession,
   listId: string,
-  options: { readonly sortOrder?: 'asc' | 'desc'; readonly limit?: number; readonly cursor?: string } = {},
+  options: {
+    readonly sortOrder?: 'asc' | 'desc';
+    readonly limit?: number;
+    readonly cursor?: string;
+    readonly signal?: AbortSignal;
+  } = {},
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<KarakeepPaginatedBookmarks> {
   const params = new URLSearchParams({
@@ -295,14 +385,21 @@ export async function fetchListBookmarks(
   }
   return karakeepJsonRequest<KarakeepPaginatedBookmarks>(
     `${session.proxyBaseUrl}/api/v1/lists/${encodeURIComponent(listId)}/bookmarks?${params.toString()}`,
-    { method: 'GET' },
+    buildSessionRequestInit(session, {
+      method: 'GET',
+      ...(options.signal ? { signal: options.signal } : {}),
+    }),
     fetchImpl,
   );
 }
 
 export async function fetchTags(
   session: ConnectedKarakeepSession,
-  options: { readonly limit?: number; readonly cursor?: string } = {},
+  options: {
+    readonly limit?: number;
+    readonly cursor?: string;
+    readonly signal?: AbortSignal;
+  } = {},
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<{ readonly tags: readonly KarakeepTag[]; readonly nextCursor: string | null }> {
   const params = new URLSearchParams({
@@ -317,7 +414,10 @@ export async function fetchTags(
     readonly nextCursor?: string | null;
   }>(
     `${session.proxyBaseUrl}/api/v1/tags?${params.toString()}`,
-    { method: 'GET' },
+    buildSessionRequestInit(session, {
+      method: 'GET',
+      ...(options.signal ? { signal: options.signal } : {}),
+    }),
     fetchImpl,
   );
   return {
@@ -329,7 +429,12 @@ export async function fetchTags(
 export async function fetchTagBookmarks(
   session: ConnectedKarakeepSession,
   tagId: string,
-  options: { readonly sortOrder?: 'asc' | 'desc'; readonly limit?: number; readonly cursor?: string } = {},
+  options: {
+    readonly sortOrder?: 'asc' | 'desc';
+    readonly limit?: number;
+    readonly cursor?: string;
+    readonly signal?: AbortSignal;
+  } = {},
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<KarakeepPaginatedBookmarks> {
   const params = new URLSearchParams({
@@ -342,7 +447,10 @@ export async function fetchTagBookmarks(
   }
   return karakeepJsonRequest<KarakeepPaginatedBookmarks>(
     `${session.proxyBaseUrl}/api/v1/tags/${encodeURIComponent(tagId)}/bookmarks?${params.toString()}`,
-    { method: 'GET' },
+    buildSessionRequestInit(session, {
+      method: 'GET',
+      ...(options.signal ? { signal: options.signal } : {}),
+    }),
     fetchImpl,
   );
 }
