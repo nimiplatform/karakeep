@@ -1,3 +1,9 @@
+> **Independent Nimi adaptation** of [karakeep-app/karakeep](https://github.com/karakeep-app/karakeep)
+>
+> Nimi maintains this unofficial fork. No upstream endorsement is implied. [Report issues with this version to Nimi](https://github.com/nimiplatform/nimi/issues).
+>
+> Upstream maintainers are welcome to take over the integration. We honor requests to remove it even when the license allows continued use. [Adaptation policy](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.md) · [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai)
+
 # Karakeep — Real Karakeep Bookmark & Read-It-Later Companion (Nimi Native Desktop App)
 
 Real **Karakeep (Hoarder) Bookmark & Read-It-Later Companion** (`native` Electron carrier) adapted for Nimi Desktop (AGPL-3.0 License). Connects directly to your own self-hosted Karakeep server (`http://` on LAN/loopback or `https://` remote) via the official Karakeep REST API (`/api/v1/*`, Bearer API Key authentication) through a scoped main-process proxy. No bundled Next.js/Meilisearch/headless-Chrome worker stack and zero fake/mock catalog data.

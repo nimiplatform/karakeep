@@ -43,6 +43,6 @@ All operations fail closed when no Karakeep server is connected or when inputs o
 
 ## Help & Upstream Project
 
-- Karakeep Nimi Companion issues: https://github.com/nimiplatform/karakeep/issues
+- Karakeep Nimi Companion issues: [Nimi Issues](https://github.com/nimiplatform/nimi/issues)
 - Upstream Karakeep project (AGPL-3.0 License): https://github.com/karakeep-app/karakeep
 - Official Karakeep API documentation: https://docs.karakeep.app/api/karakeep-api
